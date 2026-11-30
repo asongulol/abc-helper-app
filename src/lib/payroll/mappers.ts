@@ -12,7 +12,13 @@
 
 import { addMinor, type Centavos, majorToMinor, mulRatioMinor, zeroCentavos } from '@/lib/money';
 import { healthAllowance } from '@/lib/pay/allowances';
-import { type ContractorRowResult, calcContractorRow, type MiscItem } from '@/lib/pay/calc';
+import type { BenefitAmounts } from '@/lib/pay/benefit-runs';
+import {
+  type ContractorRowResult,
+  calcContractorRow,
+  composeNet,
+  type MiscItem,
+} from '@/lib/pay/calc';
 import { payModelFor } from '@/lib/pay/expected-hours';
 import type { Holiday } from '@/lib/pay/holidays';
 import { type RateRow, resolveRate } from '@/lib/pay/rates';
@@ -231,6 +237,35 @@ export type BuildStatementsArgs = {
   /** Σ per_session ledger units per worker — display-only count of the sessions
    *  `offCycleByWorker` already pays (see calcContractorRow.offCycleSessionUnits). */
   offCycleSessionUnitsByWorker?: ReadonlyMap<string, number>;
+  /** Benefit-run ledger lines per worker (bonus / thirteenth / ha) — added to
+   *  the matching component, never to off-cycle earnings or gross. */
+  benefitsByWorker?: ReadonlyMap<string, BenefitAmounts>;
+};
+
+/**
+ * Put a benefit run's ledger lines on the row: each lands in its own component
+ * and net is recomposed. Added on top of the engine's own figure, which is 0 on
+ * a benefit batch (off-cycle batches run with the HA / 13th toggles off). A
+ * no-rate row (gross null) stays unpayable — composeNet's one null rule.
+ */
+const withBenefits = (r: ContractorRowResult, b: BenefitAmounts): ContractorRowResult => {
+  const healthAllowance = addMinor(r.healthAllowance, b.ha);
+  const thirteenth = addMinor(r.thirteenth, b.thirteenth);
+  const bonus = addMinor(r.bonus, b.bonus);
+  return {
+    ...r,
+    healthAllowance,
+    thirteenth,
+    bonus,
+    net: composeNet(r.gross, {
+      healthAllowance,
+      thirteenth,
+      pddLunch: r.pddLunch,
+      bonus,
+      misc: r.misc,
+      offCycle: r.offCycle,
+    }),
+  };
 };
 
 /** One engine pass per attributed worker — the heart of legacy `calculate()`. */
@@ -283,7 +318,8 @@ export const buildStatements = (args: BuildStatementsArgs): StatementRow[] => {
     // roster query to select it, not status history; only 'inactive', which
     // nothing dates, actually needs the history.
     const inactive = isInactiveWorker(w.status, link.linkStatus);
-    const result = calcContractorRow({
+    const benefits = args.benefitsByWorker?.get(workerId);
+    const engine = calcContractorRow({
       workedSeconds,
       sessionUnits: args.sessionsByWorker?.get(workerId) ?? 0,
       offCycleSessionUnits: args.offCycleSessionUnitsByWorker?.get(workerId) ?? 0,
@@ -304,6 +340,7 @@ export const buildStatements = (args: BuildStatementsArgs): StatementRow[] => {
       ...(args.holidays !== undefined ? { holidays: args.holidays } : {}),
       ...(offCycleEarnings !== undefined ? { offCycleEarnings } : {}),
     });
+    const result = benefits ? withBenefits(engine, benefits) : engine;
     out.push({
       workerId,
       name: fullName(w) || workerId,
@@ -339,6 +376,13 @@ export const buildStatements = (args: BuildStatementsArgs): StatementRow[] => {
     for (const [workerId, amount] of args.offCycleByWorker) {
       if (processed.has(workerId) || amount <= 0) continue;
       if (!byId.has(workerId)) continue; // not on this company's roster
+      build(workerId, 0);
+    }
+  }
+  // Same for a benefit run: its lines are the contractor's only activity there.
+  if (args.benefitsByWorker) {
+    for (const workerId of args.benefitsByWorker.keys()) {
+      if (processed.has(workerId) || !byId.has(workerId)) continue;
       build(workerId, 0);
     }
   }

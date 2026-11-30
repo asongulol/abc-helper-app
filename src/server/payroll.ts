@@ -289,6 +289,7 @@ export const calculateDraft = async (
     sessionUnitsByWorkerByDate,
     offCycleByWorker: offCycle.byWorkerCentavos,
     offCycleSessionUnitsByWorker: offCycle.perSessionUnitsByWorker,
+    benefitsByWorker: offCycle.benefitsByWorker,
     holidays,
   });
 
@@ -435,6 +436,7 @@ export const recomputeWorkerDraft = async (
     sessionUnitsByWorkerByDate,
     offCycleByWorker: offCycle.byWorkerCentavos,
     offCycleSessionUnitsByWorker: offCycle.perSessionUnitsByWorker,
+    benefitsByWorker: offCycle.benefitsByWorker,
     holidays,
   });
   const engineDrafts = rows
