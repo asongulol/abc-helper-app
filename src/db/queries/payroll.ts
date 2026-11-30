@@ -124,6 +124,38 @@ export const fetchRoster = async (db: Db, companyId: string): Promise<RosterRow[
   });
 };
 
+/**
+ * The roster as a REGULAR run for `periodStart`'s year must see it: a
+ * contractor with a health-allowance RUN line (ledger basis 'ha') dated that
+ * year reads as paid early, so the anniversary period does not pay HA again.
+ * Derived, not stamped — removing the line un-pays the year with nothing to
+ * clear. An open, not-yet-paid HA run counts too: it is the intent to pay.
+ */
+export const fetchRosterForPeriod = async (
+  db: Db,
+  companyId: string,
+  periodStart: string,
+): Promise<RosterRow[]> => {
+  const year = periodStart.slice(0, 4);
+  const [roster, ha] = await Promise.all([
+    fetchRoster(db, companyId),
+    db
+      .from('off_cycle_pay_items')
+      .select('worker_id, work_date')
+      .eq('company_id', companyId)
+      .eq('basis', 'ha')
+      .gte('work_date', `${year}-01-01`)
+      .lte('work_date', `${year}-12-31`),
+  ]);
+  if (ha.error) throw new Error(`HA run lines: ${ha.error.message}`);
+  const paidOn = new Map((ha.data ?? []).map((r) => [r.worker_id, r.work_date]));
+  if (paidOn.size === 0) return roster;
+  return roster.map((r) => {
+    const on = paidOn.get(r.workerId);
+    return on ? { ...r, worker: { ...r.worker, healthAllowancePaidOn: on } } : r;
+  });
+};
+
 /** Effective-dated rates for the company (PHP major units, as stored). */
 export const fetchRates = async (db: Db, companyId: string): Promise<RateRow[]> => {
   const { data, error } = await db
@@ -449,16 +481,26 @@ export const fetchOffCycleItem = async (
   db: Db,
   companyId: string,
   id: string,
-): Promise<{ workerId: string; payPeriodId: string; sessionId: string | null } | null> => {
+): Promise<{
+  workerId: string;
+  payPeriodId: string;
+  sessionId: string | null;
+  basis: string;
+} | null> => {
   const { data, error } = await db
     .from('off_cycle_pay_items')
-    .select('worker_id, pay_period_id, session_id')
+    .select('worker_id, pay_period_id, session_id, basis')
     .eq('company_id', companyId)
     .eq('id', id)
     .maybeSingle();
   if (error) throw new Error(`off-cycle item: ${error.message}`);
   return data
-    ? { workerId: data.worker_id, payPeriodId: data.pay_period_id, sessionId: data.session_id }
+    ? {
+        workerId: data.worker_id,
+        payPeriodId: data.pay_period_id,
+        sessionId: data.session_id,
+        basis: data.basis,
+      }
     : null;
 };
 
@@ -882,15 +924,17 @@ export const fetchThirteenthAccrualPeriods = async (
 ): Promise<string[]> => {
   const { data, error } = await db
     .from('pay_periods')
-    .select('id, period_start, period_end')
+    .select('id, period_start, period_end, include_13, run_type')
     .eq('company_id', companyId)
-    .eq('include_13', true)
     .gte('period_start', `${year}-01-01`)
     .lte('period_start', `${year}-12-31`)
     .neq('id', excludePeriodId)
     .order('period_start');
   if (error) throw new Error(`13th-month periods: ${error.message}`);
-  return (data ?? []).map((p) => `${p.period_start} → ${p.period_end}`);
+  // A dedicated 13th RUN pays the 13th without the toggle — it counts too.
+  return (data ?? [])
+    .filter((p) => p.include_13 || p.run_type === 'thirteenth')
+    .map((p) => `${p.period_start} → ${p.period_end}`);
 };
 
 /** Every period's state keyed by `start|end` — maps session dates onto
@@ -1020,9 +1064,35 @@ export const OFFICE_TIME_ZONE = 'America/New_York';
 export const officeToday = (now: Date = new Date()): string =>
   new Intl.DateTimeFormat('en-CA', { timeZone: OFFICE_TIME_ZONE }).format(now);
 
+/** What an off-cycle batch pays: sessions/catch-ups ('standard') or one benefit. */
+export type RunType = 'standard' | BenefitBasis;
+
+/** The employer's open off-cycle batch for `runType`, or null (one per run type
+ *  — pay_periods_off_cycle_open_uniq, migration 51). */
+export const findOpenOffCycleBatch = async (
+  db: Db,
+  companyId: string,
+  runType: RunType = 'standard',
+): Promise<OffCycleBatch | null> => {
+  const { data: open, error: findErr } = await db
+    .from('pay_periods')
+    .select('id, period_start, period_end')
+    .eq('company_id', companyId)
+    .eq('kind', 'off_cycle')
+    .eq('run_type', runType)
+    .eq('state', 'open')
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (findErr) throw new Error(`off-cycle batch lookup: ${findErr.message}`);
+  return open
+    ? { id: open.id, periodStart: open.period_start, periodEnd: open.period_end, isNew: false }
+    : null;
+};
+
 /**
- * The employer's single OPEN off-cycle batch (kind='off_cycle'), creating one
- * dated `today` if none exists. The date window is a label only — an off-cycle
+ * The employer's single OPEN off-cycle batch (kind='off_cycle') for `runType`,
+ * creating one dated `today` if none exists. The date window is a label only — an off-cycle
  * batch is paid purely from its off_cycle_pay_items (the regular calc is guarded
  * against it), so the window intentionally captures no hours/sessions.
  *
@@ -1035,28 +1105,9 @@ export const findOrCreateOffCycleBatch = async (
   db: Db,
   companyId: string,
   today: string,
+  runType: RunType = 'standard',
 ): Promise<OffCycleBatch> => {
-  const findOpen = async (): Promise<OffCycleBatch | null> => {
-    const { data: open, error: findErr } = await db
-      .from('pay_periods')
-      .select('id, period_start, period_end')
-      .eq('company_id', companyId)
-      .eq('kind', 'off_cycle')
-      .eq('run_type', 'standard')
-      .eq('state', 'open')
-      .order('created_at', { ascending: false })
-      .limit(1)
-      .maybeSingle();
-    if (findErr) throw new Error(`off-cycle batch lookup: ${findErr.message}`);
-    return open
-      ? {
-          id: open.id,
-          periodStart: open.period_start,
-          periodEnd: open.period_end,
-          isNew: false,
-        }
-      : null;
-  };
+  const findOpen = () => findOpenOffCycleBatch(db, companyId, runType);
 
   const open = await findOpen();
   if (open) return open;
@@ -1070,7 +1121,7 @@ export const findOrCreateOffCycleBatch = async (
       pay_date: today,
       state: 'open',
       kind: 'off_cycle',
-      run_type: 'standard',
+      run_type: runType,
     })
     .select('id, period_start, period_end')
     .single();

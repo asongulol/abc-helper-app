@@ -560,6 +560,9 @@ export const removeOffCycleEntry = async (
   const { db, serviceDb } = resolved;
   const item = await fetchOffCycleItem(db, input.companyId, input.itemId);
   if (!item) throw new Error('Off-cycle item not found.');
+  // A formula-priced benefit line does not leave silently (owner, 2026-11-30).
+  if ((item.basis === 'thirteenth' || item.basis === 'ha') && !input.reason)
+    throw new Error('Give a reason for removing this line.');
 
   const period = await requireOpenPeriod(
     db,
@@ -586,7 +589,11 @@ export const removeOffCycleEntry = async (
     companyId: input.companyId,
     action: 'remove_off_cycle',
     entity: item.workerId,
-    detail: { item: input.itemId },
+    detail: {
+      item: input.itemId,
+      basis: item.basis,
+      ...(input.reason ? { reason: input.reason } : {}),
+    },
   });
 
   return { netPhp };
