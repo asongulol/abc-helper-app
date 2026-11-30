@@ -40,6 +40,7 @@ export const getPeriodNetTotal = async (
     .eq('company_id', companyId)
     .eq('period_start', periodStart)
     .eq('period_end', periodEnd)
+    .eq('run_type', 'standard')
     .maybeSingle();
   if (periodError) throw new Error(`getPeriodNetTotal period: ${periodError.message}`);
   if (!periodData) return null;
@@ -145,6 +146,7 @@ export const getPipelineData = async (
       .eq('company_id', companyId)
       .eq('period_start', periodStart)
       .eq('period_end', periodEnd)
+      .eq('run_type', 'standard')
       .maybeSingle(),
   ]);
   if (totalRes.error) throw new Error(`getPipelineData entries: ${totalRes.error.message}`);
@@ -329,6 +331,7 @@ export const getAlerts = async (
     .eq('company_id', companyId)
     .eq('period_start', periodStart)
     .eq('period_end', periodEnd)
+    .eq('run_type', 'standard')
     .maybeSingle();
   if (periodError) throw new Error(`getAlerts period: ${periodError.message}`);
 

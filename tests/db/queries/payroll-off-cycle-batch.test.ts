@@ -1,6 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { describe, expect, it } from 'vitest';
-import { findOrCreateOffCycleBatch } from '@/db/queries/payroll';
+import { findOrCreateOffCycleBatch, findPeriod } from '@/db/queries/payroll';
 import type { Database } from '@/db/types';
 
 /** Scripted stub in the workers.test.ts mould: each lookup's maybeSingle() pops
@@ -110,5 +110,23 @@ describe('findOrCreateOffCycleBatch — one open batch per employer', () => {
     await expect(findOrCreateOffCycleBatch(db, 'co-1', '2026-08-27')).rejects.toThrow(
       'off-cycle batch create: permission denied',
     );
+  });
+});
+
+describe('findPeriod — benefit runs share dates with the standard batch', () => {
+  it('looks up only the standard run for a window', async () => {
+    const filters: [string, unknown][] = [];
+    const chain = {
+      eq: (col: string, val: unknown) => {
+        filters.push([col, val]);
+        return chain;
+      },
+      maybeSingle: () =>
+        Promise.resolve({ data: { id: 'p-1', state: 'open', kind: 'off_cycle' }, error: null }),
+    };
+    const db = { from: () => ({ select: () => chain }) } as unknown as SupabaseClient<Database>;
+    const found = await findPeriod(db, 'co-1', '2026-12-10', '2026-12-10');
+    expect(found).toEqual({ id: 'p-1', state: 'open', kind: 'off_cycle' });
+    expect(filters).toContainEqual(['run_type', 'standard']);
   });
 });

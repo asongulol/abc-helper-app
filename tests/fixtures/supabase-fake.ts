@@ -221,6 +221,7 @@ class FakeQuery implements PromiseLike<Result> {
     return {
       id: `${this.table}-${this.seq.n}`,
       created_at: `2000-01-01T00:00:00.${String(this.seq.n).padStart(6, '0')}Z`,
+      ...COLUMN_DEFAULTS[this.table],
       ...r,
     };
   }
@@ -292,6 +293,9 @@ class FakeQuery implements PromiseLike<Result> {
   }
 }
 
+/** DB column defaults the code under test filters on (migration 51). */
+const COLUMN_DEFAULTS: Record<string, Row> = { pay_periods: { run_type: 'standard' } };
+
 /**
  * A fake client plus its live table store. Mutations made by the code under
  * test are visible in `tables` for assertions; the seed is deep-copied.
@@ -300,6 +304,10 @@ export const fakeSupabase = (
   seed: Tables = {},
 ): { client: SupabaseClient<Database>; tables: Tables } => {
   const tables: Tables = structuredClone(seed);
+  // Seeded rows get the same column defaults the real table would have filled.
+  for (const [table, defaults] of Object.entries(COLUMN_DEFAULTS)) {
+    tables[table] = (tables[table] ?? []).map((r) => ({ ...defaults, ...r }));
+  }
   const seq = { n: 0 };
   const client = {
     from: (table: string) => new FakeQuery(tables, table, seq),
