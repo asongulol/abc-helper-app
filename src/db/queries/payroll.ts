@@ -12,6 +12,12 @@ import { selectAll } from '@/db/queries/paging';
 import type { Database, Json } from '@/db/types';
 import { periodFor } from '@/lib/dates/periods';
 import { type Centavos, centavos, majorToMinor } from '@/lib/money';
+import {
+  type BenefitAmounts,
+  type BenefitBasis,
+  isBenefitBasis,
+  noBenefits,
+} from '@/lib/pay/benefit-runs';
 import { composeNet, type MiscItem, miscTotal } from '@/lib/pay/calc';
 import type { RateRow } from '@/lib/pay/rates';
 import { type ReceiptInput, receiptFromPaymentRow } from '@/lib/pay/receipt';
@@ -199,11 +205,20 @@ export const fetchSessionUnitsByWorkerByDate = async (
 
 /* ---------- Off-cycle pay ledger (per-session / per-hour) ---------- */
 
+/** Work bases, plus the three benefit lines a benefit run carries (migration 52). */
+export type OffCycleBasis =
+  | 'per_session'
+  | 'per_hour'
+  | 'salaried_hours'
+  | 'backpay'
+  | BenefitBasis;
+const WORK_BASES: readonly string[] = ['per_hour', 'salaried_hours', 'backpay'];
+
 export type OffCycleItemRow = {
   id: string;
   workerId: string;
   payPeriodId: string;
-  basis: 'per_session' | 'per_hour' | 'salaried_hours' | 'backpay';
+  basis: OffCycleBasis;
   sessionId: string | null;
   workDate: string | null;
   units: number | null;
@@ -235,13 +250,9 @@ const mapOffCycleRow = (r: RawOffCycleRow): OffCycleItemRow => ({
   workerId: r.worker_id,
   payPeriodId: r.pay_period_id,
   basis:
-    r.basis === 'per_hour'
-      ? 'per_hour'
-      : r.basis === 'salaried_hours'
-        ? 'salaried_hours'
-        : r.basis === 'backpay'
-          ? 'backpay'
-          : 'per_session',
+    isBenefitBasis(r.basis) || WORK_BASES.includes(r.basis)
+      ? (r.basis as OffCycleBasis)
+      : 'per_session',
   sessionId: r.session_id,
   workDate: r.work_date,
   units: r.units == null ? null : Number(r.units),
@@ -267,14 +278,24 @@ export const fetchOffCycleItemsForPeriod = async (
   byWorkerCentavos: Map<string, Centavos>;
   perHourDatesByWorker: Map<string, Set<string>>;
   perSessionUnitsByWorker: Map<string, number>;
+  /** Benefit-run lines (bonus / thirteenth / ha) per worker. Kept OUT of
+   *  byWorkerCentavos: they pay through their own payments columns. */
+  benefitsByWorker: Map<string, BenefitAmounts>;
   rows: OffCycleItemRow[];
 }> => {
   const byWorkerCentavos = new Map<string, Centavos>();
+  const benefitsByWorker = new Map<string, BenefitAmounts>();
   const perHourDatesByWorker = new Map<string, Set<string>>();
   const perSessionUnitsByWorker = new Map<string, number>();
   const rows: OffCycleItemRow[] = [];
   if (workerIds.length === 0)
-    return { byWorkerCentavos, perHourDatesByWorker, perSessionUnitsByWorker, rows };
+    return {
+      byWorkerCentavos,
+      perHourDatesByWorker,
+      perSessionUnitsByWorker,
+      benefitsByWorker,
+      rows,
+    };
   const { data, error } = await db
     .from('off_cycle_pay_items')
     .select(OFF_CYCLE_COLS)
@@ -285,6 +306,12 @@ export const fetchOffCycleItemsForPeriod = async (
   for (const raw of (data ?? []) as RawOffCycleRow[]) {
     const row = mapOffCycleRow(raw);
     rows.push(row);
+    if (isBenefitBasis(row.basis)) {
+      const b = benefitsByWorker.get(row.workerId) ?? noBenefits();
+      b[row.basis] = centavos(b[row.basis] + majorToMinor(row.amountPhp));
+      benefitsByWorker.set(row.workerId, b);
+      continue;
+    }
     const prev = byWorkerCentavos.get(row.workerId) ?? 0;
     byWorkerCentavos.set(row.workerId, centavos(prev + majorToMinor(row.amountPhp)));
     if (row.basis === 'per_hour' && row.workDate) {
@@ -297,7 +324,13 @@ export const fetchOffCycleItemsForPeriod = async (
       perSessionUnitsByWorker.set(row.workerId, prevUnits + (row.units ?? 0));
     }
   }
-  return { byWorkerCentavos, perHourDatesByWorker, perSessionUnitsByWorker, rows };
+  return {
+    byWorkerCentavos,
+    perHourDatesByWorker,
+    perSessionUnitsByWorker,
+    benefitsByWorker,
+    rows,
+  };
 };
 
 /** Off-cycle items for one worker in a period (newest first) — for the UI list. */
@@ -365,7 +398,7 @@ export type NewOffCycleItem = {
   companyId: string;
   workerId: string;
   payPeriodId: string;
-  basis: 'per_session' | 'per_hour' | 'salaried_hours' | 'backpay';
+  basis: OffCycleBasis;
   sessionId: string | null;
   workDate: string | null;
   units: number | null;
@@ -1520,7 +1553,9 @@ export const mergeManualColumns = (
     health_allowance_php: draft.health_allowance_php || manual.haPhp,
     thirteenth_month_php: draft.thirteenth_month_php || manual.t13Php,
     pdd_lunch_php: manual.pddPhp,
-    bonus_php: manual.bonusPhp,
+    // A bonus-run line is the engine's (ledger) figure and must track an edit;
+    // everywhere else the engine's bonus is 0 and the typed one stands.
+    bonus_php: draft.bonus_php || manual.bonusPhp,
     misc_items: manual.miscItems,
   };
   const netPhp = centavosToPhp(
