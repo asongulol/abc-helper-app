@@ -12,10 +12,15 @@ export const IsoDateSchema = z
   .string()
   .regex(/^\d{4}-\d{2}-\d{2}$/, 'must be an ISO date (YYYY-MM-DD)');
 
+export const BenefitRunTypeSchema = z.enum(['bonus', 'thirteenth', 'ha']);
+
 export const PeriodKeySchema = z.object({
   companyId: uuid(),
   periodStart: IsoDateSchema,
   periodEnd: IsoDateSchema,
+  /** Which batch on these dates — a benefit run can share a day with the
+   *  sessions batch (migration 51). Omitted = the regular run / sessions batch. */
+  runType: z.enum(['standard', ...BenefitRunTypeSchema.options]).optional(),
 });
 export type PeriodKey = z.infer<typeof PeriodKeySchema>;
 
@@ -349,4 +354,25 @@ export const MarkHaPaidEarlySchema = z.object({
   companyId: uuid(),
   workerId: uuid(),
   paidOn: IsoDateSchema,
+});
+
+/** Benefit run (bonus / 13th month / health allowance) — see src/server/benefit-runs.ts. */
+export const BenefitRunQuoteSchema = z.object({
+  companyId: uuid(),
+  runType: BenefitRunTypeSchema,
+  /** 13th runs only; the service defaults to half. */
+  portion: z.enum(['half', 'full']).optional(),
+});
+
+export const AddBenefitRunLinesSchema = BenefitRunQuoteSchema.extend({
+  lines: z
+    .array(
+      z.object({
+        workerId: uuid(),
+        amountPhp: z.number().positive('Enter an amount above ₱0.').max(10_000_000),
+        reason: z.string().trim().max(500).optional(),
+      }),
+    )
+    .min(1, 'No contractors selected.')
+    .max(500),
 });

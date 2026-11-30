@@ -38,4 +38,14 @@ describe('batchForWindow', () => {
     expect(server?.id).toBe(client?.id);
     expect(server?.id).toBe('regular-jul-2');
   });
+
+  it('tells same-day batches apart by run type — a 13th run is not the sessions batch', () => {
+    const sameDay = [
+      { id: 'sessions', periodStart: '2026-12-10', periodEnd: '2026-12-10', runType: 'standard' },
+      { id: 't13', periodStart: '2026-12-10', periodEnd: '2026-12-10', runType: 'thirteenth' },
+    ];
+    expect(batchForWindow(sameDay, '2026-12-10', '2026-12-10')?.id).toBe('sessions');
+    expect(batchForWindow(sameDay, '2026-12-10', '2026-12-10', 'thirteenth')?.id).toBe('t13');
+    expect(batchForWindow(sameDay, '2026-12-10', '2026-12-10', 'ha')).toBeNull();
+  });
 });

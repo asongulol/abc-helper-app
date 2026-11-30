@@ -70,6 +70,7 @@ import { centavosToPhp, phpToCentavos } from '@/lib/payroll/mappers';
 import type { ActionResult } from '@/server/actions/portal-admin';
 import { logEvent } from '@/server/audit';
 import { getCurrentAdmin } from '@/server/auth/admin';
+import { addBenefitRunLines, type BenefitRunQuote, quoteBenefitRun } from '@/server/benefit-runs';
 import {
   addOffCycleEntry,
   addSalariedCatchUpEntry,
@@ -89,8 +90,10 @@ import {
   unlockRun,
 } from '@/server/payroll';
 import {
+  AddBenefitRunLinesSchema,
   AddOffCyclePaySchema,
   AddSalariedCatchUpSchema,
+  BenefitRunQuoteSchema,
   CalculateDraftSchema,
   DeleteAllStatementsSchema,
   DeleteStatementSchema,
@@ -796,7 +799,12 @@ export async function deleteAllStatements(
     const db = await createServerSupabase();
     const period = await requireOpenPeriod(
       db,
-      { companyId: input.companyId, start: input.periodStart, end: input.periodEnd },
+      {
+        companyId: input.companyId,
+        start: input.periodStart,
+        end: input.periodEnd,
+        runType: input.runType,
+      },
       'unlock first',
     );
 
@@ -1531,5 +1539,43 @@ export async function removeOffCyclePayItem(
       ok: false,
       error: humanizeError(err, 'Remove off-cycle pay failed.'),
     };
+  }
+}
+
+/** Who a bonus / 13th-month / health-allowance run is for, with the pre-fill —
+ *  see quoteBenefitRun in src/server/benefit-runs.ts. Read-only. */
+export async function getBenefitRunQuote(args: unknown): Promise<ActionResult<BenefitRunQuote>> {
+  const admin = await getCurrentAdmin();
+  if (!admin) return { ok: false, error: 'Not signed in as an admin.' };
+  const parsed = BenefitRunQuoteSchema.safeParse(args);
+  if (!parsed.success)
+    return { ok: false, error: parsed.error.issues[0]?.message ?? 'Invalid input.' };
+  if (!admin.isOwner && !admin.companyIds.includes(parsed.data.companyId))
+    return { ok: false, error: 'No access to this company.' };
+  try {
+    return { ok: true, data: await quoteBenefitRun(parsed.data) };
+  } catch (err) {
+    return { ok: false, error: humanizeError(err, 'Benefit run lookup failed.') };
+  }
+}
+
+/** Put contractors on a benefit run (creates the run's batch on first add) —
+ *  see addBenefitRunLines in src/server/benefit-runs.ts. */
+export async function addToBenefitRun(
+  args: unknown,
+): Promise<ActionResult<{ batchId: string; count: number; totalPhp: number }>> {
+  const admin = await getCurrentAdmin();
+  if (!admin) return { ok: false, error: 'Not signed in as an admin.' };
+  const parsed = AddBenefitRunLinesSchema.safeParse(args);
+  if (!parsed.success)
+    return { ok: false, error: parsed.error.issues[0]?.message ?? 'Invalid input.' };
+  if (!admin.isOwner && !admin.companyIds.includes(parsed.data.companyId))
+    return { ok: false, error: 'No access to this company.' };
+  try {
+    const data = await addBenefitRunLines(parsed.data);
+    revalidatePeriodViews();
+    return { ok: true, data };
+  } catch (err) {
+    return { ok: false, error: humanizeError(err, 'Add to benefit run failed.') };
   }
 }

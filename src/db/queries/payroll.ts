@@ -726,6 +726,7 @@ export const findPeriod = async (
   companyId: string,
   start: string,
   end: string,
+  runType: RunType = 'standard',
 ): Promise<PeriodRef | null> => {
   const { data, error } = await db
     .from('pay_periods')
@@ -733,9 +734,9 @@ export const findPeriod = async (
     .eq('company_id', companyId)
     .eq('period_start', start)
     .eq('period_end', end)
-    // A benefit run (migration 51) may share these dates; every caller here
-    // means the regular run / sessions batch.
-    .eq('run_type', 'standard')
+    // A benefit run (migration 51) may share these dates; a caller that does
+    // not name one means the regular run / sessions batch.
+    .eq('run_type', runType)
     .maybeSingle();
   if (error) throw new Error(`pay_periods: ${error.message}`);
   return data
@@ -832,6 +833,8 @@ export type RequireOpenPeriodKey =
       companyId: string;
       start: string;
       end: string;
+      /** Default 'standard'. A benefit run is looked up, never created, by window. */
+      runType?: RunType | undefined;
       /** 'missing' inserts an open period when absent; 'always' also refreshes
        *  an existing row's arrears pay_date and calc flags (Calculate — RP-66/RP-20). */
       create?: 'missing' | 'always';
@@ -864,7 +867,12 @@ export const requireOpenPeriod = async (
       periodEnd: p.periodEnd,
     };
   }
-  const existing = await findPeriod(db, key.companyId, key.start, key.end);
+  const runType = key.runType ?? 'standard';
+  // upsertOpenPeriod only knows the standard key — find-or-create a benefit
+  // batch with findOrCreateOffCycleBatch instead.
+  if (runType !== 'standard' && key.create)
+    throw new Error('A benefit run is not created by window.');
+  const existing = await findPeriod(db, key.companyId, key.start, key.end, runType);
   if (existing && existing.state !== 'open') throw new PeriodClosedError(existing.state, fix);
   if (existing && key.create !== 'always')
     return {
@@ -1066,6 +1074,8 @@ export const officeToday = (now: Date = new Date()): string =>
 
 /** What an off-cycle batch pays: sessions/catch-ups ('standard') or one benefit. */
 export type RunType = 'standard' | BenefitBasis;
+const benefitRunType = (raw: string | null | undefined): RunType =>
+  raw && isBenefitBasis(raw) ? raw : 'standard';
 
 /** The employer's open off-cycle batch for `runType`, or null (one per run type
  *  — pay_periods_off_cycle_open_uniq, migration 51). */
@@ -1357,6 +1367,8 @@ export type PeriodSummaryRow = {
   state: Database['public']['Enums']['pay_period_state'];
   /** 'regular' semi-monthly period or an 'off_cycle' catch-up batch. */
   kind: 'regular' | 'off_cycle';
+  /** What an off-cycle batch pays; 'standard' for regular periods too. */
+  runType: RunType;
   periodStart: string;
   periodEnd: string;
   payDate: string | null;
@@ -1381,14 +1393,26 @@ export type PeriodSummaryRow = {
  */
 export const fetchPeriodSummaries = cache(
   async (db: Db, companyId: string): Promise<PeriodSummaryRow[]> => {
-    const { data, error } = await db
-      .from('pay_period_summaries')
-      .select(
-        'id, state, kind, period_start, period_end, pay_date, locked_at, contractor_count, total_net_php',
-      )
-      .eq('company_id', companyId)
-      .order('period_start', { ascending: false });
+    // ponytail: run_type is not in the view (0027 predates it), so the handful
+    // of benefit batches ride a parallel lookup. Fold it into the view the next
+    // time the view needs a prod migration anyway.
+    const [{ data, error }, runs] = await Promise.all([
+      db
+        .from('pay_period_summaries')
+        .select(
+          'id, state, kind, period_start, period_end, pay_date, locked_at, contractor_count, total_net_php',
+        )
+        .eq('company_id', companyId)
+        .order('period_start', { ascending: false }),
+      db
+        .from('pay_periods')
+        .select('id, run_type')
+        .eq('company_id', companyId)
+        .neq('run_type', 'standard'),
+    ]);
     if (error) throw new Error(`pay_periods: ${error.message}`);
+    if (runs.error) throw new Error(`pay_periods run types: ${runs.error.message}`);
+    const runTypeById = new Map((runs.data ?? []).map((r) => [r.id, r.run_type]));
     // Generated view types are nullable (Postgres can't prove NOT NULL through
     // the GROUP BY), but id/state/dates come straight from pay_periods rows —
     // nulls cannot occur. Guard instead of casting.
@@ -1399,6 +1423,7 @@ export const fetchPeriodSummaries = cache(
               id: p.id,
               state: p.state ?? 'open',
               kind: p.kind === 'off_cycle' ? ('off_cycle' as const) : ('regular' as const),
+              runType: benefitRunType(runTypeById.get(p.id)),
               periodStart: p.period_start,
               periodEnd: p.period_end,
               payDate: p.pay_date,
