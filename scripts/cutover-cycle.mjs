@@ -183,7 +183,7 @@ const main = async () => {
 
   // 2. upsert OPEN period + draft payments (saveDraft path)
   const [period] = await post(
-    'pay_periods?on_conflict=company_id,period_start,period_end',
+    'pay_periods?on_conflict=company_id,period_start,period_end,run_type',
     {
       company_id: COMPANY,
       period_start: START,

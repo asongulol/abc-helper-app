@@ -658,6 +658,9 @@ export const findPeriod = async (
     .eq('company_id', companyId)
     .eq('period_start', start)
     .eq('period_end', end)
+    // A benefit run (migration 51) may share these dates; every caller here
+    // means the regular run / sessions batch.
+    .eq('run_type', 'standard')
     .maybeSingle();
   if (error) throw new Error(`pay_periods: ${error.message}`);
   return data
@@ -713,9 +716,10 @@ export const upsertOpenPeriod = async (
         period_end: end,
         pay_date: payDate,
         state: 'open',
+        run_type: 'standard',
         ...(flags ? { include_ha: flags.includeHa, include_13: flags.includeThirteenth } : {}),
       },
-      { onConflict: 'company_id,period_start,period_end' },
+      { onConflict: 'company_id,period_start,period_end,run_type' },
     )
     .select('id, state')
     .single();
@@ -1005,6 +1009,7 @@ export const findOrCreateOffCycleBatch = async (
       .select('id, period_start, period_end')
       .eq('company_id', companyId)
       .eq('kind', 'off_cycle')
+      .eq('run_type', 'standard')
       .eq('state', 'open')
       .order('created_at', { ascending: false })
       .limit(1)
@@ -1032,6 +1037,7 @@ export const findOrCreateOffCycleBatch = async (
       pay_date: today,
       state: 'open',
       kind: 'off_cycle',
+      run_type: 'standard',
     })
     .select('id, period_start, period_end')
     .single();

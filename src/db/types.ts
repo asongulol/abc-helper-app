@@ -1127,6 +1127,7 @@ export type Database = {
           period_end: string
           period_start: string
           prior_payments: Json | null
+          run_type: string
           state: Database["public"]["Enums"]["pay_period_state"]
         }
         Insert: {
@@ -1143,6 +1144,7 @@ export type Database = {
           period_end: string
           period_start: string
           prior_payments?: Json | null
+          run_type?: string
           state?: Database["public"]["Enums"]["pay_period_state"]
         }
         Update: {
@@ -1159,6 +1161,7 @@ export type Database = {
           period_end?: string
           period_start?: string
           prior_payments?: Json | null
+          run_type?: string
           state?: Database["public"]["Enums"]["pay_period_state"]
         }
         Relationships: [
