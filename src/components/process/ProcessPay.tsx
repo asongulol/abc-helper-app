@@ -23,6 +23,7 @@ import type { PayfileDownload } from '@/db/queries/audit';
 import type { ProcessPayment } from '@/db/queries/payroll';
 import { peso } from '@/lib/format';
 import { downloadCsv } from '@/lib/payroll/bank-export';
+import { OFF_CYCLE_LABEL } from '@/lib/payroll/batch-window';
 import { buildIndividualPayments } from '@/lib/payroll/individual-payments';
 import {
   isUnfundedWiseDraft,
@@ -57,6 +58,7 @@ interface Props {
     payDate: string | null;
     state: string;
     kind?: 'regular' | 'off_cycle';
+    runType?: string;
   };
   companyId: string;
   initialPayments: ProcessPayment[];
@@ -236,7 +238,7 @@ export function ProcessPay({ period, companyId, initialPayments, isOwner, downlo
 
   const title =
     period.kind === 'off_cycle'
-      ? '⏱ Off-period batch'
+      ? OFF_CYCLE_LABEL[period.runType ?? 'standard']
       : `${period.periodStart} → ${period.periodEnd}`;
 
   // ── Via: change the channel on a row, before or after it's sent ──

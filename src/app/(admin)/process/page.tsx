@@ -77,6 +77,7 @@ export default async function ProcessPage({
             payDate: period.payDate,
             state: period.state,
             kind: period.kind,
+            runType: period.runType,
           }}
           companyId={companyId}
           initialPayments={res.data.payments}

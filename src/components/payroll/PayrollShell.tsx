@@ -17,14 +17,15 @@ import { Modal } from '@/components/ui/Modal';
 import { Spinner } from '@/components/ui/Spinner';
 import { useToast } from '@/components/ui/Toast';
 import type { PendingContractRate } from '@/db/queries/contracts';
-import type { PeriodSummaryRow, SavedPayment } from '@/db/queries/payroll';
+import type { PeriodSummaryRow, RunType, SavedPayment } from '@/db/queries/payroll';
 import type { PayPeriod } from '@/lib/dates/periods';
 import { periodFor } from '@/lib/dates/periods';
 import { centavosToPhp, fmtDate, money } from '@/lib/format';
 import { centavos } from '@/lib/money';
+import type { BenefitBasis } from '@/lib/pay/benefit-runs';
 import type { MiscItem } from '@/lib/pay/calc';
 import { usdReference } from '@/lib/pay/calc';
-import { batchForWindow } from '@/lib/payroll/batch-window';
+import { batchForWindow, OFF_CYCLE_LABEL } from '@/lib/payroll/batch-window';
 import { hasManualAdjustments, type MiscEdit, miscPatch } from '@/lib/payroll/row-edit';
 import { recomputeNetCentavos } from '@/lib/payroll/row-net';
 import { payoutMethodLabel, periodStateLabel, periodStateTone } from '@/lib/payroll/status-pills';
@@ -48,6 +49,9 @@ import {
 // Misc-items editor (496 lines) loads on first open, gated behind miscRowId.
 const MiscModal = dynamic(() => import('./MiscModal').then((m) => m.MiscModal), { ssr: false });
 // Off-cycle per-session/per-hour pay editor, gated behind showOffCycle.
+const BenefitRunModal = dynamic(() => import('./BenefitRunModal').then((m) => m.BenefitRunModal), {
+  ssr: false,
+});
 const OffCycleModal = dynamic(() => import('./OffCycleModal').then((m) => m.OffCycleModal), {
   ssr: false,
 });
@@ -182,6 +186,9 @@ export const PayrollShell = ({
   const [periodStart, setPeriodStart] = useState(defaultPeriod.start);
   const [periodEnd, setPeriodEnd] = useState(defaultPeriod.end);
   const [payDate, setPayDate] = useState(defaultPeriod.payDate);
+  // A benefit run can share its day with the sessions batch and other runs, so
+  // the window alone does not name a batch — this does the rest.
+  const [runType, setRunType] = useState<RunType>('standard');
   const [currentPeriod, setCurrentPeriod] = useState<PeriodSummaryRow | null>(
     initialPeriods.find((p) => p.id === initialBatchId) ?? null,
   );
@@ -224,6 +231,7 @@ export const PayrollShell = ({
   // Modals
   const [miscRowId, setMiscRowId] = useState<string | null>(null);
   const [showOffCycle, setShowOffCycle] = useState(false);
+  const [benefitRun, setBenefitRun] = useState<BenefitBasis | null>(null);
   const [confirmModal, setConfirmModal] = useState<{
     kind: 'recalculate' | 'deleteAll' | 'deleteRow' | 'unlock' | 'lock';
     message?: string;
@@ -288,6 +296,7 @@ export const PayrollShell = ({
     setPeriodStart(p.start);
     setPeriodEnd(p.end);
     setPayDate(p.payDate);
+    setRunType('standard');
   }, []);
 
   // Select a batch exactly as stored — off-cycle windows (start = end) must not
@@ -295,6 +304,7 @@ export const PayrollShell = ({
   const selectBatch = useCallback((b: PeriodSummaryRow) => {
     setPeriodStart(b.periodStart);
     setPeriodEnd(b.periodEnd);
+    setRunType(b.runType);
     if (b.payDate) setPayDate(b.payDate);
   }, []);
 
@@ -315,7 +325,7 @@ export const PayrollShell = ({
 
   // Load saved draft / snapshot for the current period
   const loadSaved = useCallback(async () => {
-    const periodRow = batchForWindow(periods, periodStart, periodEnd);
+    const periodRow = batchForWindow(periods, periodStart, periodEnd, runType);
     setCurrentPeriod(periodRow);
 
     if (!periodRow) {
@@ -338,7 +348,7 @@ export const PayrollShell = ({
       return;
     }
     setRows(res.data.payments.map(toEditableRow));
-  }, [companyId, periods, periodStart, periodEnd, notify]);
+  }, [companyId, periods, periodStart, periodEnd, runType, notify]);
 
   useEffect(() => {
     loadSaved();
@@ -681,6 +691,7 @@ export const PayrollShell = ({
         companyId,
         periodStart,
         periodEnd,
+        runType,
         confirmed: flagged.length > 0,
       });
       if (!res.ok) {
@@ -695,11 +706,7 @@ export const PayrollShell = ({
       });
       setCurrentPeriod((p) => (p ? { ...p, state: 'locked' } : null));
       setPeriods((prev) =>
-        prev.map((p) =>
-          p.periodStart === periodStart && p.periodEnd === periodEnd
-            ? { ...p, state: 'locked' }
-            : p,
-        ),
+        prev.map((p) => (p.id === currentPeriod?.id ? { ...p, state: 'locked' } : p)),
       );
     } finally {
       setBusy(false);
@@ -718,6 +725,7 @@ export const PayrollShell = ({
         companyId,
         periodStart,
         periodEnd,
+        runType,
         reason: unlockReason,
       });
       if (!res.ok) {
@@ -727,9 +735,7 @@ export const PayrollShell = ({
       notify('Period unlocked for editing.', { type: 'success' });
       setCurrentPeriod((p) => (p ? { ...p, state: 'open' } : null));
       setPeriods((prev) =>
-        prev.map((p) =>
-          p.periodStart === periodStart && p.periodEnd === periodEnd ? { ...p, state: 'open' } : p,
-        ),
+        prev.map((p) => (p.id === currentPeriod?.id ? { ...p, state: 'open' } : p)),
       );
       setConfirmModal(null);
       setUnlockReason('');
@@ -777,6 +783,7 @@ export const PayrollShell = ({
         companyId,
         periodStart,
         periodEnd,
+        runType,
       });
       if (!res.ok) {
         notify(res.error, { type: 'error' });
@@ -823,6 +830,7 @@ export const PayrollShell = ({
       else {
         setPeriodStart(res.data.periodStart);
         setPeriodEnd(res.data.periodEnd);
+        setRunType('standard');
       }
       setShowOffCycle(true);
     } finally {
@@ -855,6 +863,7 @@ export const PayrollShell = ({
   const isPaid = currentPeriod?.state === 'paid';
   // Off-cycle batches are paid from their added sessions, not recalculated.
   const isOffCycle = currentPeriod?.kind === 'off_cycle';
+  const benefitType = runType === 'standard' ? null : runType;
 
   // Batch list. A period with no statements is listed nowhere: the schedule
   // creates periods whether or not anyone has worked in them, and "a future
@@ -892,7 +901,7 @@ export const PayrollShell = ({
               Select a period below to edit it, or use the Calculate card.
             </p>
           </div>
-          <div style={{ display: 'flex', gap: 8 }}>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <button
               type="button"
               className="btn ghost sm"
@@ -902,6 +911,18 @@ export const PayrollShell = ({
             >
               + New off-cycle run
             </button>
+            {(['bonus', 'thirteenth', 'ha'] as const).map((t) => (
+              <button
+                key={t}
+                type="button"
+                className="btn ghost sm"
+                disabled={busy}
+                onClick={() => setBenefitRun(t)}
+                title="Pick who goes on this run — it is paid as its own batch"
+              >
+                + {OFF_CYCLE_LABEL[t]}
+              </button>
+            ))}
             {finishedBatches.length > 0 && (
               <button
                 type="button"
@@ -938,18 +959,22 @@ export const PayrollShell = ({
               </thead>
               <tbody>
                 {shownBatches.map((b) => {
-                  const isCur = b.periodStart === periodStart && b.periodEnd === periodEnd;
+                  const isCur =
+                    b.periodStart === periodStart &&
+                    b.periodEnd === periodEnd &&
+                    b.runType === runType;
                   return (
                     <tr key={b.id} style={isCur ? { background: '#eff6ff' } : undefined}>
                       <td className="card-title">
                         <b>
                           {b.kind === 'off_cycle'
-                            ? '⏱ Off-period batch'
+                            ? OFF_CYCLE_LABEL[b.runType]
                             : `${fmtDate(b.periodStart)} – ${fmtDate(b.periodEnd)}`}
                         </b>
                         {b.kind === 'off_cycle' && (
                           <div className="muted" style={{ fontSize: 11 }}>
-                            catch-up · added {fmtDate(b.periodStart)}
+                            {b.runType === 'standard' ? 'catch-up · ' : ''}added{' '}
+                            {fmtDate(b.periodStart)}
                           </div>
                         )}
                       </td>
@@ -1074,7 +1099,7 @@ export const PayrollShell = ({
           <div>
             <h2 style={{ margin: 0 }}>
               {isOffCycle
-                ? '⏱ Off-period batch'
+                ? OFF_CYCLE_LABEL[runType]
                 : `Pay batch · ${fmtDate(periodStart)} – ${fmtDate(periodEnd)}`}
             </h2>
             {currentPeriod && (
@@ -1234,7 +1259,19 @@ export const PayrollShell = ({
               {busy ? 'Working…' : 'Calculate / Recalculate'}
             </button>
           )}
-          {isOpen && (
+          {/* The sessions modal resolves its batch by window as a STANDARD one —
+              on a benefit run it would open a stray sessions period that day. */}
+          {isOpen && benefitType && (
+            <button
+              type="button"
+              className="btn ghost sm"
+              disabled={busy}
+              onClick={() => setBenefitRun(benefitType)}
+            >
+              + Contractors
+            </button>
+          )}
+          {isOpen && !benefitType && (
             <button
               type="button"
               className="btn ghost sm"
@@ -1277,7 +1314,9 @@ export const PayrollShell = ({
         {rows !== null && !busy && rows.length === 0 && (
           <EmptyState>
             {isOffCycle
-              ? 'No pay items yet. Use "+ Sessions" to add off-cycle pay.'
+              ? benefitType
+                ? 'Nobody on this run yet. Use "+ Contractors" to add them.'
+                : 'No pay items yet. Use "+ Sessions" to add off-cycle pay.'
               : 'No statements. Recalculate to rebuild.'}
           </EmptyState>
         )}
@@ -1712,6 +1751,20 @@ export const PayrollShell = ({
           onClose={() => setShowOffCycle(false)}
           onSaved={() => {
             loadSaved();
+          }}
+        />
+      )}
+
+      {benefitRun && (
+        <BenefitRunModal
+          companyId={companyId}
+          runType={benefitRun}
+          onClose={() => setBenefitRun(null)}
+          onSaved={async (batchId) => {
+            // A new `periods` array re-runs loadSaved, so the rows follow.
+            const list = await refreshPeriods();
+            const row = list?.find((p) => p.id === batchId);
+            if (row) selectBatch(row);
           }}
         />
       )}
