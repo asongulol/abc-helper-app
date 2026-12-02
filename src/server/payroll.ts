@@ -746,7 +746,12 @@ export const lockRun = async (
 
   const period = await requireOpenPeriod(
     db,
-    { companyId: input.companyId, start: input.periodStart, end: input.periodEnd },
+    {
+      companyId: input.companyId,
+      start: input.periodStart,
+      end: input.periodEnd,
+      runType: input.runType,
+    },
     'unlock it before locking again',
   );
 
@@ -854,7 +859,13 @@ export const lockRun = async (
 export const unlockRun = async (input: UnlockPeriodInput, deps?: PayrollDeps): Promise<void> => {
   const { db, serviceDb } = deps ?? (await realDeps());
 
-  const period = await findPeriod(db, input.companyId, input.periodStart, input.periodEnd);
+  const period = await findPeriod(
+    db,
+    input.companyId,
+    input.periodStart,
+    input.periodEnd,
+    input.runType,
+  );
   if (!period) throw new Error('Period not found.');
   if (period.state === 'paid') throw new Error('Period is paid — mark all unpaid first.');
   if (period.state !== 'locked') throw new Error(`Period is not locked (state: ${period.state}).`);

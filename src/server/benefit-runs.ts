@@ -59,6 +59,15 @@ export type BenefitRunQuote = {
   runDate: string;
   batchId: string | null;
   candidates: BenefitRunCandidate[];
+  /** Every line already on the open batch — including one whose contractor has
+   *  since left the candidate list, so it can still be removed. */
+  lines: {
+    itemId: string;
+    workerId: string;
+    name: string;
+    amountPhp: number;
+    note: string | null;
+  }[];
   warnings: string[];
 };
 
@@ -122,7 +131,7 @@ export const quoteBenefitRun = async (
     batch
       ? db
           .from('off_cycle_pay_items')
-          .select('worker_id, amount_php')
+          .select('id, worker_id, amount_php, description')
           .eq('pay_period_id', batch.id)
           .eq('basis', runType)
       : Promise.resolve({ data: [], error: null }),
@@ -183,7 +192,26 @@ export const quoteBenefitRun = async (
     });
   }
   candidates.sort((a, b) => a.name.localeCompare(b.name));
-  return { companyId, runType, portion, runDate, batchId: batch?.id ?? null, candidates, warnings };
+  const nameOf = new Map(roster.map((r) => [r.workerId, fullName(r.worker) || r.workerId]));
+  const lines = (onRun.data ?? [])
+    .map((r) => ({
+      itemId: r.id,
+      workerId: r.worker_id,
+      name: nameOf.get(r.worker_id) ?? r.worker_id,
+      amountPhp: centavosToPhp(centavos(toMinor(r.amount_php))),
+      note: r.description,
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  return {
+    companyId,
+    runType,
+    portion,
+    runDate,
+    batchId: batch?.id ?? null,
+    candidates,
+    lines,
+    warnings,
+  };
 };
 
 const LABEL: Record<BenefitBasis, string> = {

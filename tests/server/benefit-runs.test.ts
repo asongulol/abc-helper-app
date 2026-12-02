@@ -15,9 +15,9 @@ vi.mock('@/server/audit', () => ({ logEvent: async () => {} }));
 
 const { addBenefitRunLines, quoteBenefitRun } = await import('@/server/benefit-runs');
 const { removeOffCycleEntry, paySessionsIntoOffCycleBatch } = await import('@/server/off-cycle');
-const { fetchRosterForPeriod, fetchThirteenthAccrualPeriods } = await import(
-  '@/db/queries/payroll'
-);
+const { fetchRosterForPeriod, fetchThirteenthAccrualPeriods, findOrCreateOffCycleBatch } =
+  await import('@/db/queries/payroll');
+const { lockRun } = await import('@/server/payroll');
 type PayrollDeps = import('@/server/payroll').PayrollDeps;
 
 const COMPANY = 'c-1';
@@ -233,6 +233,26 @@ describe('addBenefitRunLines', () => {
       [7500, 0, 7500],
       [0, 3000, 3000],
     ]);
+  });
+
+  it('lists its lines, and locking the run leaves the same-day sessions batch open', async () => {
+    const { deps, tables } = mk(seed());
+    const sessions = await findOrCreateOffCycleBatch(deps.db, COMPANY, TODAY);
+    const res = await addBenefitRunLines(
+      run('thirteenth', { lines: [{ workerId: 'w-ana', amountPhp: 10000 }] }),
+      deps,
+    );
+    const quote = await quoteBenefitRun(run('thirteenth'), deps);
+    expect(quote.lines).toMatchObject([{ workerId: 'w-ana', amountPhp: 10000 }]);
+
+    // Same dates, two batches: the window alone would pick the sessions batch.
+    await lockRun(
+      { companyId: COMPANY, periodStart: TODAY, periodEnd: TODAY, runType: 'thirteenth' },
+      deps,
+    );
+    const state = (id: string) => tables.pay_periods.find((p) => p.id === id)?.state;
+    expect(state(res.batchId)).toBe('locked');
+    expect(state(sessions.id)).toBe('open');
   });
 
   it('removing a 13th line needs a reason, then drops the payment row', async () => {
