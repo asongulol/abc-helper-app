@@ -27,6 +27,7 @@ import {
   fetchProcessPayments,
   fetchRates,
   fetchRoster,
+  fetchRosterForPeriod,
   fetchSalariedCatchUpsForPeriodEnd,
   fetchSalariedCatchUpUnits,
   fetchSavedPayments,
@@ -233,7 +234,7 @@ export const calculateDraft = async (
     offCycleOnly
       ? Promise.resolve([] as Awaited<ReturnType<typeof fetchApprovedTime>>)
       : fetchApprovedTime(db, input.companyId, input.periodStart, input.periodEnd),
-    fetchRoster(db, input.companyId),
+    fetchRosterForPeriod(db, input.companyId, input.periodStart),
     fetchPricingRates(db, input.companyId),
     fetchLastPayoutMethods(db, input.companyId),
     fetchHolidaysConfig(db, input.companyId),
@@ -395,7 +396,7 @@ export const recomputeWorkerDraft = async (
     offCycleOnly
       ? Promise.resolve([] as Awaited<ReturnType<typeof fetchApprovedTime>>)
       : fetchApprovedTime(db, args.companyId, args.periodStart, args.periodEnd),
-    fetchRoster(db, args.companyId),
+    fetchRosterForPeriod(db, args.companyId, args.periodStart),
     fetchPricingRates(db, args.companyId),
     fetchLastPayoutMethods(db, args.companyId),
     fetchHolidaysConfig(db, args.companyId),

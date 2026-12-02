@@ -306,6 +306,8 @@ export type AddOffCyclePayInput = z.infer<typeof AddOffCyclePaySchema>;
 export const RemoveOffCyclePaySchema = z.object({
   companyId: z.string().uuid(),
   itemId: z.string().uuid(),
+  /** Required by the service when the item is a 13th-month / HA run line. */
+  reason: z.string().trim().min(1).max(500).optional(),
 });
 export type RemoveOffCyclePayInput = z.infer<typeof RemoveOffCyclePaySchema>;
 
