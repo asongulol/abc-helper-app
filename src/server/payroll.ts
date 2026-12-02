@@ -598,6 +598,10 @@ export const reconcileApprovedTime = async (
   },
   deps?: PayrollDeps,
 ): Promise<{ workers: number }> => {
+  // A one-day window is an off-cycle batch, never a regular period: it takes no
+  // approved time, and for a benefit run (no standard batch that day) the
+  // reconcile would CREATE a stray one-day regular period.
+  if (args.periodStart === args.periodEnd) return { workers: 0 };
   const resolved = deps ?? (await realDeps());
   const res = await reconcilePeriod(resolved, args.companyId, args.periodStart, args.periodEnd, []);
   return { workers: res.workers };

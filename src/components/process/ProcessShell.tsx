@@ -10,6 +10,7 @@
  */
 
 import Link from 'next/link';
+import { OFF_CYCLE_LABEL } from '@/lib/payroll/batch-window';
 
 export interface ReadyPeriod {
   id: string;
@@ -17,6 +18,7 @@ export interface ReadyPeriod {
   periodEnd: string;
   payDate: string | null;
   kind?: 'regular' | 'off_cycle';
+  runType?: string;
 }
 
 export interface DraftRef {
@@ -116,7 +118,7 @@ export const ProcessShell = ({ ready, paid, drafts, pending }: ProcessShellProps
                   <td className="card-title">
                     <b>
                       {p.kind === 'off_cycle'
-                        ? '⏱ Off-period batch'
+                        ? OFF_CYCLE_LABEL[p.runType ?? 'standard']
                         : `${p.periodStart} → ${p.periodEnd}`}
                     </b>
                   </td>
@@ -132,7 +134,13 @@ export const ProcessShell = ({ ready, paid, drafts, pending }: ProcessShellProps
                     </Link>{' '}
                     <Link
                       className="btn ghost sm"
-                      href={`/payroll?period=${p.periodStart}&unlock=1`}
+                      // An off-cycle batch's date resolves to the regular half-month
+                      // it falls in — name the batch itself.
+                      href={
+                        p.kind === 'off_cycle'
+                          ? `/payroll?batch=${p.id}&unlock=1`
+                          : `/payroll?period=${p.periodStart}&unlock=1`
+                      }
                       title="Flip back to a draft and return to Calculate for editing. Requires a reason."
                     >
                       Unlock
@@ -169,7 +177,7 @@ export const ProcessShell = ({ ready, paid, drafts, pending }: ProcessShellProps
                     <td className="card-title">
                       <b>
                         {p.kind === 'off_cycle'
-                          ? '⏱ Off-period batch'
+                          ? OFF_CYCLE_LABEL[p.runType ?? 'standard']
                           : `${p.periodStart} → ${p.periodEnd}`}
                       </b>
                     </td>

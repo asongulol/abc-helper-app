@@ -556,6 +556,27 @@ describe('reconcileApprovedTime', () => {
     expect(res).toEqual({ workers: 0 });
     expect(tables.payments).toEqual(before); // two reads, zero writes
   });
+
+  // A benefit run is dated one day and has no standard batch on that day, so a
+  // reconcile of its window used to create a one-day REGULAR period for anyone
+  // with approved time that day.
+  it('never creates a period for a one-day (off-cycle) window', async () => {
+    const seed = seedBase();
+    seed.workers = [worker('w-ana')];
+    seed.worker_companies = [link('w-ana', 'PH')];
+    seed.rates = [rate('w-ana', 100)];
+    seed.time_entries = [entry(1, 'w-ana', '2026-07-06', 10)];
+    seed.pay_periods = [];
+    const { deps, tables } = mkDeps(seed);
+
+    const res = await reconcileApprovedTime(
+      { companyId: COMPANY, periodStart: '2026-07-06', periodEnd: '2026-07-06' },
+      deps,
+    );
+
+    expect(res).toEqual({ workers: 0 });
+    expect(tables.pay_periods).toEqual([]);
+  });
 });
 
 const lockInput = (over: Record<string, unknown> = {}) =>
