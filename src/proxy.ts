@@ -15,6 +15,7 @@ import { isPrefetchRequest } from '@/lib/http/prefetch';
 
 const ADMIN_LOGIN = '/login';
 const PORTAL_LOGIN = '/portal/login';
+const PORTAL_SET_PASSWORD = '/portal/reset-password';
 const PUBLIC_PATHS = new Set([ADMIN_LOGIN, PORTAL_LOGIN, '/auth/callback']);
 
 export async function proxy(request: NextRequest): Promise<NextResponse> {
@@ -99,6 +100,12 @@ export async function proxy(request: NextRequest): Promise<NextResponse> {
     if (!login) {
       await supabase.auth.signOut();
       return NextResponse.redirect(new URL(PORTAL_LOGIN, request.url));
+    }
+    // Signed in on an admin-issued temp password (createPortalLogin /
+    // resetPortalPassword set the flag) → nothing else until they choose their
+    // own. getUser() reads the Auth server, so clearing the flag lifts this at once.
+    if (user.user_metadata?.must_set_password && pathname !== PORTAL_SET_PASSWORD) {
+      return NextResponse.redirect(new URL(PORTAL_SET_PASSWORD, request.url));
     }
     return response;
   }

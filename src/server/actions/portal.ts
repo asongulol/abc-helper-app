@@ -35,7 +35,7 @@ import { validateProfileFields } from '@/lib/profile/validate';
 import type { ActionResult } from '@/server/actions/portal-admin';
 import { logEvent, logWorkerEvent } from '@/server/audit';
 import { requireAdmin } from '@/server/auth/admin';
-import { requireWorker } from '@/server/auth/worker';
+import { getCurrentWorker, requireWorker } from '@/server/auth/worker';
 import { getEmployerCompanyId } from '@/server/company';
 import { encryptIfConfigured } from '@/server/crypto';
 import { syncStage2 } from '@/server/onboarding/stage2';
@@ -999,6 +999,25 @@ export async function recordPortalSignIn(): Promise<ActionResult> {
   } catch (err) {
     return { ok: false, error: humanizeError(err, 'Could not record sign-in.') };
   }
+}
+
+/**
+ * Contractor sets their own password, which also clears the temp-password gate
+ * (proxy.ts). Service role on their OWN auth user, as legacy portal-self
+ * `set_password` does: prod Auth demands the current password for a
+ * user-context change, and the set-password form has no such field. GoTrue
+ * still enforces the password policy and its reason is passed back.
+ */
+export async function setOwnPassword(password: string): Promise<ActionResult> {
+  const worker = await getCurrentWorker();
+  if (!worker) return { ok: false, error: 'Contractor login required.' };
+  if (typeof password !== 'string' || !password)
+    return { ok: false, error: 'Enter a new password.' };
+  const { error } = await createServiceClient().auth.admin.updateUserById(worker.userId, {
+    password,
+    user_metadata: { must_set_password: false },
+  });
+  return error ? { ok: false, error: error.message } : { ok: true };
 }
 
 /**
