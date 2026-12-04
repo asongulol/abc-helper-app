@@ -3,7 +3,7 @@
 import { useRouter } from 'next/navigation';
 import { type FormEvent, useId, useState } from 'react';
 import { useToast } from '@/components/ui';
-import { createBrowserSupabase } from '@/db/clients/browser';
+import { setOwnPassword } from '@/server/actions/portal';
 
 // Mirrors supabase/config.toml auth.minimum_password_length.
 const MIN_PASSWORD_LENGTH = 6;
@@ -37,10 +37,9 @@ export const PortalResetPassword = () => {
       return;
     }
     setBusy(true);
-    const supabase = createBrowserSupabase();
-    const { error } = await supabase.auth.updateUser({ password });
-    if (error) {
-      setErr(error.message);
+    const res = await setOwnPassword(password).catch(() => null);
+    if (!res?.ok) {
+      setErr(res?.error ?? 'Could not save your password — please try again.');
       setBusy(false);
       return;
     }
