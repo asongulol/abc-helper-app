@@ -16,6 +16,7 @@
  */
 
 import { useCallback, useEffect, useState } from 'react';
+import { BenefitTagRow } from '@/components/payroll/BenefitTagRow';
 import { Modal } from '@/components/ui/Modal';
 import { Spinner } from '@/components/ui/Spinner';
 import { useToast } from '@/components/ui/Toast';
@@ -293,6 +294,7 @@ export const BenefitRunModal = ({
                           </td>
                           <td>
                             {c.name}
+                            <BenefitTagRow tags={c.tags} />
                             {runType !== 'bonus' && (
                               <div className="muted" style={{ fontSize: 11 }}>
                                 {c.partTime

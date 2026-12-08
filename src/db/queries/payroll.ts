@@ -19,7 +19,7 @@ import {
   noBenefits,
 } from '@/lib/pay/benefit-runs';
 import { composeNet, type MiscItem, miscTotal } from '@/lib/pay/calc';
-import { isPartTime } from '@/lib/pay/expected-hours';
+import { type BenefitTags, benefitTags, isPartTime } from '@/lib/pay/expected-hours';
 import type { RateRow } from '@/lib/pay/rates';
 import { type ReceiptInput, receiptFromPaymentRow } from '@/lib/pay/receipt';
 import {
@@ -96,7 +96,7 @@ export const fetchRoster = async (db: Db, companyId: string): Promise<RosterRow[
   const { data, error } = await db
     .from('worker_companies')
     .select(
-      'worker_id, contract, pay_basis, hubstaff_name, status, workers(first_name, middle_name, last_name, hire_date, status, payout_method, health_allowance_eligible, health_allowance_date, health_allowance_paid_on, thirteenth_month_paid_on, thirteenth_month_eligible)',
+      'worker_id, contract, pay_basis, hubstaff_name, status, workers(first_name, middle_name, last_name, hire_date, status, payout_method, health_allowance_eligible, health_allowance_date, health_allowance_paid_on, thirteenth_month_paid_on, thirteenth_month_eligible, pto_days_per_year)',
     )
     .eq('company_id', companyId);
   if (error) throw new Error(`worker_companies: ${error.message}`);
@@ -123,6 +123,7 @@ export const fetchRoster = async (db: Db, companyId: string): Promise<RosterRow[
         healthAllowancePaidOn: w?.health_allowance_paid_on ?? null,
         thirteenthMonthPaidOn: w?.thirteenth_month_paid_on ?? null,
         thirteenthMonthEligible: standing && (w?.thirteenth_month_eligible ?? false),
+        ptoDaysPerYear: w?.pto_days_per_year ?? 0,
       },
     };
   });
@@ -1409,6 +1410,8 @@ export type SavedPayment = {
   holdReason: string | null;
   /** workers.health_allowance_paid_on — when this year's HA was paid outside the run. */
   haPaidOn: string | null;
+  /** Contract + standing benefits, shown beside the name. */
+  tags: BenefitTags;
 };
 
 /* ---------- NEW: list periods with summary totals ---------- */
@@ -2336,47 +2339,51 @@ export const fetchSavedPayments = async (db: Db, payPeriodId: string): Promise<S
   const { data, error } = await db
     .from('payments')
     .select(
-      'id, worker_id, company_id, units, expected_hours, worked_hours, performance_ratio, rate_php, gross_php, computed_gross_php, health_allowance_php, thirteenth_month_php, pdd_lunch_php, bonus_php, deduction_php, off_cycle_php, net_php, misc_items, payout_method, note, hold_reason, hold_lifted_at, workers(first_name, middle_name, last_name, status, health_allowance_paid_on, worker_companies(company_id, status))',
+      'id, worker_id, company_id, units, expected_hours, worked_hours, performance_ratio, rate_php, gross_php, computed_gross_php, health_allowance_php, thirteenth_month_php, pdd_lunch_php, bonus_php, deduction_php, off_cycle_php, net_php, misc_items, payout_method, note, hold_reason, hold_lifted_at, workers(first_name, middle_name, last_name, status, health_allowance_paid_on, health_allowance_eligible, thirteenth_month_eligible, pto_days_per_year, worker_companies(company_id, status, contract, pay_basis))',
     )
     .eq('pay_period_id', payPeriodId);
   if (error) throw new Error(`payments: ${error.message}`);
-  return (data ?? []).map((p) => ({
-    paymentId: p.id,
-    workerId: p.worker_id,
-    name: [p.workers?.first_name, p.workers?.middle_name, p.workers?.last_name]
-      .filter(Boolean)
-      .join(' ')
-      .trim(),
-    displayName: [p.workers?.first_name, p.workers?.last_name].filter(Boolean).join(' ').trim(),
-    units: p.units == null ? null : Number(p.units),
-    expectedHours: Number(p.expected_hours ?? 0),
-    workedHours: Number(p.worked_hours ?? 0),
-    ratio: Number(p.performance_ratio ?? 0),
-    ratePhp: p.rate_php,
-    grossPhp: p.gross_php,
-    computedGrossPhp: p.computed_gross_php == null ? null : Number(p.computed_gross_php),
-    haPhp: Number(p.health_allowance_php ?? 0),
-    t13Php: Number(p.thirteenth_month_php ?? 0),
-    pddPhp: Number(p.pdd_lunch_php ?? 0),
-    bonusPhp: Number(p.bonus_php ?? 0),
-    shortfallPhp: Number(p.deduction_php ?? 0),
-    offCyclePhp: Number(p.off_cycle_php ?? 0),
-    netPhp: p.net_php,
-    miscItems: Array.isArray(p.misc_items) ? (p.misc_items as MiscItem[]) : [],
-    payoutMethod: p.payout_method,
-    // The capture IS the override marker. Sniffing `note` instead flagged 287
-    // prod rows whose note is "Historical import (Hubstaff daily report)" as
-    // manually overridden — blue cell, ↺ button, and a recalculate warning.
-    overridden: p.computed_gross_php != null,
-    // RP-18: same rule as buildStatements — either side of the link going
-    // non-active makes the row a warning. The embed returns every company the
-    // worker is linked to, so pick this payment's own link.
-    inactive: isInactiveWorker(
-      p.workers?.status ?? null,
-      (p.workers?.worker_companies ?? []).find((l) => l.company_id === p.company_id)?.status ??
-        null,
-    ),
-    holdReason: p.hold_lifted_at ? null : p.hold_reason,
-    haPaidOn: p.workers?.health_allowance_paid_on ?? null,
-  }));
+  return (data ?? []).map((p) => {
+    // The embed returns every company the worker is linked to — this payment's own.
+    const link = (p.workers?.worker_companies ?? []).find((l) => l.company_id === p.company_id);
+    return {
+      paymentId: p.id,
+      workerId: p.worker_id,
+      name: [p.workers?.first_name, p.workers?.middle_name, p.workers?.last_name]
+        .filter(Boolean)
+        .join(' ')
+        .trim(),
+      displayName: [p.workers?.first_name, p.workers?.last_name].filter(Boolean).join(' ').trim(),
+      units: p.units == null ? null : Number(p.units),
+      expectedHours: Number(p.expected_hours ?? 0),
+      workedHours: Number(p.worked_hours ?? 0),
+      ratio: Number(p.performance_ratio ?? 0),
+      ratePhp: p.rate_php,
+      grossPhp: p.gross_php,
+      computedGrossPhp: p.computed_gross_php == null ? null : Number(p.computed_gross_php),
+      haPhp: Number(p.health_allowance_php ?? 0),
+      t13Php: Number(p.thirteenth_month_php ?? 0),
+      pddPhp: Number(p.pdd_lunch_php ?? 0),
+      bonusPhp: Number(p.bonus_php ?? 0),
+      shortfallPhp: Number(p.deduction_php ?? 0),
+      offCyclePhp: Number(p.off_cycle_php ?? 0),
+      netPhp: p.net_php,
+      miscItems: Array.isArray(p.misc_items) ? (p.misc_items as MiscItem[]) : [],
+      payoutMethod: p.payout_method,
+      // The capture IS the override marker. Sniffing `note` instead flagged 287
+      // prod rows whose note is "Historical import (Hubstaff daily report)" as
+      // manually overridden — blue cell, ↺ button, and a recalculate warning.
+      overridden: p.computed_gross_php != null,
+      // RP-18: same rule as buildStatements — either side of the link going
+      // non-active makes the row a warning.
+      inactive: isInactiveWorker(p.workers?.status ?? null, link?.status ?? null),
+      holdReason: p.hold_lifted_at ? null : p.hold_reason,
+      haPaidOn: p.workers?.health_allowance_paid_on ?? null,
+      tags: benefitTags(link?.contract, link?.pay_basis, {
+        ha: p.workers?.health_allowance_eligible ?? false,
+        thirteenth: p.workers?.thirteenth_month_eligible ?? false,
+        ptoDays: p.workers?.pto_days_per_year ?? 0,
+      }),
+    };
+  });
 };

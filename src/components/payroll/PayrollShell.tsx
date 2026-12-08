@@ -10,6 +10,7 @@ import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { BenefitTagRow } from '@/components/payroll/BenefitTagRow';
 import { Badge } from '@/components/ui/Badge';
 import { ConfirmDangerModal } from '@/components/ui/ConfirmDangerModal';
 import { EmptyState } from '@/components/ui/EmptyState';
@@ -68,6 +69,7 @@ type EditableRow = {
   name: string;
   /** First + last only — table display. */
   displayName: string;
+  tags: SavedPayment['tags'];
   workedHours: number;
   expectedHours: number;
   ratio: number;
@@ -117,6 +119,7 @@ const toEditableRow = (p: SavedPayment): EditableRow => ({
   workerId: p.workerId,
   name: p.name,
   displayName: p.displayName,
+  tags: p.tags,
   workedHours: p.workedHours,
   expectedHours: p.expectedHours,
   ratio: p.ratio,
@@ -1425,6 +1428,7 @@ export const PayrollShell = ({
                               >
                                 {r.displayName || r.name}
                               </b>
+                              <BenefitTagRow tags={r.tags} />
                               {r.holdReason && (
                                 <div style={{ marginTop: 2, fontSize: 11 }}>
                                   <Badge tone="bad" style={{ fontSize: 10 }}>
