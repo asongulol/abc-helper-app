@@ -36,6 +36,21 @@ describe('buildAttentionItems', () => {
     expect(buildAttentionItems(clean())).toEqual([]);
   });
 
+  it('tells the operator about Wise payments the app has no record of', () => {
+    const [item] = buildAttentionItems(
+      clean({ wiseUnrecorded: { count: 2, php: 41_414, oldestDays: 4 } }),
+    );
+    expect(item).toMatchObject({
+      key: 'wise_unrecorded',
+      severity: 'warn',
+      count: 2,
+      amount: 'PHP 41,414.00',
+      oldestDays: 4,
+      href: '/batches#wise-unrecorded',
+    });
+    expect(item?.banner).toMatch(/2 payments .* no record of/);
+  });
+
   it('surfaces unconfirmed Wise links to the owner only', () => {
     const input = clean({ unconfirmedWise: { count: 3, php: 58_200 } });
     const owner = buildAttentionItems(input)[0];

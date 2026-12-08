@@ -50,6 +50,8 @@ export interface AttentionInput {
   canCountersign: boolean;
   /** Owner-only: Wise rows holding a transfer id Wise never confirmed as paid. */
   unconfirmedWise: { count: number; php: number };
+  /** Paid Wise transfers to a saved recipient that no payment row records. */
+  wiseUnrecorded?: { count: number; php: number; oldestDays: number | null };
   failedPayouts: { count: number; periodId: string | null };
   /** The nearest locked period whose pay date is within reach, if any. */
   payDate: { periodId: string; payDate: string; daysLeft: number; unpaid: number } | null;
@@ -143,6 +145,26 @@ export const buildAttentionItems = (i: AttentionInput): AttentionItem[] => {
   }
 
   // --- warn: blocks the run or a compliance obligation ----------------------
+  // Money that left Wise with no record here: the 13th / health-allowance lists
+  // and the year's totals are wrong until each one is recorded or linked.
+  if (i.wiseUnrecorded && i.wiseUnrecorded.count > 0) {
+    const { count, php, oldestDays } = i.wiseUnrecorded;
+    const amount = money(php, 'PHP');
+    items.push({
+      key: 'wise_unrecorded',
+      severity: 'warn',
+      icon: '⚠',
+      label: 'Wise payments not in the app',
+      count,
+      amount,
+      oldestDays,
+      detail: 'sent from Wise, no payment recorded',
+      action: 'Record',
+      href: '/batches#wise-unrecorded',
+      banner: `Wise shows ${count} ${plural(count, 'payment')} (${amount}) sent to ${plural(count, 'a contractor', 'contractors')} that the app has no record of — review and record ${plural(count, 'it', 'them')}.`,
+    });
+  }
+
   if (i.missingRate.length > 0) {
     items.push({
       key: 'no_rate',

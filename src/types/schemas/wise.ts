@@ -129,11 +129,33 @@ export const WiseCancelTransferSchema = z.object({
 });
 export type WiseCancelTransferInput = z.infer<typeof WiseCancelTransferSchema>;
 
-/** "Check Wise for payments not in the app" — company + an optional start day. */
-export const WiseUnclaimedSchema = z.object({
+const transferId = z.string().regex(/^\d{1,20}$/, 'Not a Wise transfer number.');
+
+/**
+ * The "Wise payments not in the app" list. `refresh` asks Wise first (the
+ * scheduled check does the same every 6 hours); without it, only what is
+ * already stored is read.
+ */
+export const WiseUnrecordedSchema = z.object({
   companyId: uuid(),
+  refresh: z.boolean().default(false),
   from: z
     .string()
     .regex(/^\d{4}-\d{2}-\d{2}$/, 'from must be a date')
     .optional(),
+});
+
+/** Link a found transfer to the payment row it paid. */
+export const WiseLinkUnrecordedSchema = z.object({
+  companyId: uuid(),
+  transferId,
+  paymentId: uuid(),
+});
+
+/** Ignore a found transfer (not payroll), or restore an ignored one. */
+export const WiseIgnoreUnrecordedSchema = z.object({
+  companyId: uuid(),
+  transferId,
+  ignore: z.boolean(),
+  reason: z.string().trim().max(200).optional(),
 });

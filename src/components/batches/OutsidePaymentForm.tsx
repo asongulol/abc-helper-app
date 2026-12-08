@@ -23,7 +23,7 @@ import { useToast } from '@/components/ui/Toast';
 import { periodFor } from '@/lib/dates/periods';
 import { addOutsidePayment } from '@/server/actions/payroll';
 import { importWiseTransfer } from '@/server/actions/wise';
-import type { UnclaimedTransfer } from '@/server/wise/unclaimed';
+import type { UnrecordedTransfer } from '@/server/wise/unclaimed';
 import { OUTSIDE_DESIGNATION_LABELS, type OutsideDesignationKind } from '@/types/schemas/payroll';
 
 export interface OutsideRosterEntry {
@@ -38,7 +38,7 @@ interface OutsidePaymentFormProps {
   /** Called with the period id after a successful save (refresh + open it). */
   onSaved: (periodId: string) => void | Promise<void>;
   /** A transfer picked from "Check Wise" — remount (key) when it changes. */
-  fromWise?: UnclaimedTransfer | null;
+  fromWise?: UnrecordedTransfer | null;
   onCancelImport?: () => void;
 }
 
@@ -67,21 +67,24 @@ export const OutsidePaymentForm = ({
   const id = useId();
   const { notify } = useToast();
 
+  // What the app recommended for the transfer being recorded — the starting
+  // point for the period and the designation, both still editable.
+  const rec = fromWise?.recommendation.action === 'record' ? fromWise.recommendation : null;
+  const linkRec = fromWise?.recommendation.action === 'link' ? fromWise.recommendation : null;
   const [workerId, setWorkerId] = useState(fromWise?.workerId ?? '');
-  const [periodDate, setPeriodDate] = useState(fromWise?.paidOn ?? '');
+  const [periodDate, setPeriodDate] = useState(rec?.periodStart ?? fromWise?.paidOn ?? '');
   const [paidOn, setPaidOn] = useState(fromWise?.paidOn ?? '');
   const [amount, setAmount] = useState(fromWise ? String(fromWise.amountPhp) : '');
   const [method, setMethod] = useState<(typeof METHODS)[number]>('wise');
   const [transferRef, setTransferRef] = useState(fromWise ? `Wise #${fromWise.transferId}` : '');
   const [reference, setReference] = useState('');
-  // The reference said what it was for ("13th month pay advance") — start there.
   const [lines, setLines] = useState<DesignationLine[]>(() =>
-    fromWise?.suggestedKind
+    fromWise && rec && rec.kind !== 'payroll'
       ? [
           {
             uid: ++nextUid,
-            kind: fromWise.suggestedKind,
-            label: '',
+            kind: rec.kind,
+            label: rec.label ?? '',
             amount: String(fromWise.amountPhp),
             note: '',
           },
@@ -154,7 +157,7 @@ export const OutsidePaymentForm = ({
       }
       notify(
         fromWise
-          ? `Imported Wise transfer #${fromWise.transferId} and linked it.`
+          ? `Recorded Wise transfer #${fromWise.transferId} and linked it.`
           : method === 'wise'
             ? 'Outside payment recorded — open the period and run Match missing transfers to link the Wise transfer.'
             : 'Outside payment recorded.',
@@ -173,7 +176,7 @@ export const OutsidePaymentForm = ({
   return (
     <div className="card" id="outside-payment-card">
       <h2>
-        {fromWise ? `Import Wise transfer #${fromWise.transferId}` : 'Record an outside payment'}
+        {fromWise ? `Record Wise transfer #${fromWise.transferId}` : 'Record an outside payment'}
       </h2>
       {fromWise && (
         <div className="banner" style={{ fontSize: 12, marginBottom: 8 }}>
@@ -186,20 +189,19 @@ export const OutsidePaymentForm = ({
               </>
             ) : null}
             . Say which period it belongs to and what it was for.
-            {fromWise.likelyRow && (
+            {linkRec && (
               <>
                 {' '}
                 <b>
-                  Same amount as their unlinked {fromWise.likelyRow.periodStart} →{' '}
-                  {fromWise.likelyRow.periodEnd} row
+                  Same amount as their unlinked {linkRec.periodStart} → {linkRec.periodEnd} row
                 </b>{' '}
-                — if this transfer paid that row, open the period above and link it there instead;
-                importing it too records the money twice.
+                — if this transfer paid that row, use <b>Link</b> in the list above instead;
+                recording it too counts the money twice.
               </>
             )}
           </span>
           <button type="button" className="btn ghost sm" onClick={onCancelImport}>
-            Cancel import
+            Cancel
           </button>
         </div>
       )}
@@ -298,7 +300,7 @@ export const OutsidePaymentForm = ({
           />
         </div>
         <button type="button" className="btn" disabled={busy} onClick={submit}>
-          {busy ? 'Recording…' : fromWise ? 'Import and link' : 'Record payment'}
+          {busy ? 'Recording…' : fromWise ? 'Record and link' : 'Record payment'}
         </button>
       </div>
 

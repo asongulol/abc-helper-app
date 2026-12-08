@@ -6,6 +6,7 @@ import { fetchPeriodSummaries, fetchRoster } from '@/db/queries/payroll';
 import { fullName } from '@/lib/names';
 import { getCurrentAdmin } from '@/server/auth/admin';
 import { getTrackerCompanyId } from '@/server/company';
+import { listUnrecorded, type UnrecordedTransfer } from '@/server/wise/unclaimed';
 
 export const metadata = {
   title: 'Review & Recon Batches — Aaron Anderson E.H.S. LLC',
@@ -56,7 +57,24 @@ export default async function BatchesPage() {
     }))
     .sort((a, b) => a.name.localeCompare(b.name));
 
+  // What the scheduled Wise check has stored (RLS client: an admin sees only
+  // their own contractors'). A failure here must not take the page down.
+  const unrecorded = await listUnrecorded(db, companyId).then(
+    (rows) => ({ rows, error: '' }),
+    (e: unknown) => ({
+      rows: [] as UnrecordedTransfer[],
+      error: e instanceof Error ? e.message : String(e),
+    }),
+  );
+
   return (
-    <BatchesClient companyId={companyId} periods={periods} clients={clients} roster={roster} />
+    <BatchesClient
+      companyId={companyId}
+      periods={periods}
+      clients={clients}
+      roster={roster}
+      unrecorded={unrecorded.rows}
+      unrecordedError={unrecorded.error}
+    />
   );
 }
