@@ -34,6 +34,7 @@ import {
   fetchSessionUnitsByWorker,
   fetchSessionUnitsByWorkerByDate,
   fetchThirteenthAccrualPeriods,
+  fetchThirteenthPaidElsewhere,
   findPeriod,
   lockBlockedReason,
   lockWarningReason,
@@ -278,6 +279,15 @@ export const calculateDraft = async (
   }
 
   const attribution = attributeTimeEntries(entries, roster, offCycle.perHourDatesByWorker);
+  const thirteenthPaidElsewhere =
+    !offCycleOnly && (input.includeThirteenth ?? true)
+      ? await fetchThirteenthPaidElsewhere(
+          db,
+          input.companyId,
+          input.periodStart.slice(0, 4),
+          period.id,
+        )
+      : undefined;
   const rows = buildStatements({
     periodStart: input.periodStart,
     periodEnd: input.periodEnd,
@@ -292,6 +302,7 @@ export const calculateDraft = async (
     offCycleByWorker: offCycle.byWorkerCentavos,
     offCycleSessionUnitsByWorker: offCycle.perSessionUnitsByWorker,
     benefitsByWorker: offCycle.benefitsByWorker,
+    ...(thirteenthPaidElsewhere ? { thirteenthPaidElsewhere } : {}),
     holidays,
   });
 
@@ -431,6 +442,15 @@ export const recomputeWorkerDraft = async (
   }
 
   const attribution = attributeTimeEntries(entries, rosterOne, offCycle.perHourDatesByWorker);
+  const thirteenthPaidElsewhere =
+    !offCycleOnly && flags.includeThirteenth
+      ? await fetchThirteenthPaidElsewhere(
+          db,
+          args.companyId,
+          args.periodStart.slice(0, 4),
+          args.periodId,
+        )
+      : undefined;
   const rows = buildStatements({
     periodStart: args.periodStart,
     periodEnd: args.periodEnd,
@@ -445,6 +465,7 @@ export const recomputeWorkerDraft = async (
     offCycleByWorker: offCycle.byWorkerCentavos,
     offCycleSessionUnitsByWorker: offCycle.perSessionUnitsByWorker,
     benefitsByWorker: offCycle.benefitsByWorker,
+    ...(thirteenthPaidElsewhere ? { thirteenthPaidElsewhere } : {}),
     holidays,
   });
   const engineDrafts = rows

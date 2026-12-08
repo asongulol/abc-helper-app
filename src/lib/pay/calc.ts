@@ -152,6 +152,14 @@ export type ContractorRowInput = {
    */
   includeHealthAllowance?: boolean;
   includeThirteenth?: boolean;
+  /**
+   * The most this period's 13th accrual may pay: what the year still owes once
+   * every OTHER batch (and this batch's own 13th lines) is counted. The other
+   * half of the RP-29 guard — the banner warns, this stops the tick paying a
+   * contractor whose year is already paid. Cross-period state, so the caller
+   * supplies it; undefined = uncapped, the accrual as it always was.
+   */
+  thirteenthCap?: Centavos;
   /** Manual per-period add-ons (0 on a fresh calculate; edited in the UI). */
   pddLunch?: Centavos;
   bonus?: Centavos;
@@ -262,7 +270,7 @@ export const calcContractorRow = (input: ContractorRowInput): ContractorRowResul
       : zeroCentavos();
   // 13th-month accrues on a salaried period rate only — never for a per-unit
   // (or unset) PHS/PH/PS engagement, whose rate is not a monthly salary.
-  const t13 =
+  const accrued =
     (input.includeThirteenth ?? true) &&
     input.thirteenthMonthEligible &&
     input.thirteenthMonthPaidOn?.slice(0, 4) !== input.periodStart.slice(0, 4) &&
@@ -270,6 +278,10 @@ export const calcContractorRow = (input: ContractorRowInput): ContractorRowResul
     model === 'salaried'
       ? thirteenthAccrual(rate, input.hireDate, input.periodEnd)
       : zeroCentavos();
+  const t13 =
+    input.thirteenthCap === undefined
+      ? accrued
+      : centavos(Math.min(accrued, Math.max(0, input.thirteenthCap)));
 
   const pdd = input.pddLunch ?? zeroCentavos();
   const bonus = input.bonus ?? zeroCentavos();
