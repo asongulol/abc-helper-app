@@ -128,3 +128,12 @@ export const WiseCancelTransferSchema = z.object({
   reason: z.string().trim().max(500).optional(),
 });
 export type WiseCancelTransferInput = z.infer<typeof WiseCancelTransferSchema>;
+
+/** "Check Wise for payments not in the app" — company + an optional start day. */
+export const WiseUnclaimedSchema = z.object({
+  companyId: uuid(),
+  from: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, 'from must be a date')
+    .optional(),
+});

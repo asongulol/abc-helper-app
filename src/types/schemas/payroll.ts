@@ -250,6 +250,29 @@ export const RecordOutsidePaymentSchema = PeriodKeySchema.extend({
 });
 export type RecordOutsidePaymentInput = z.infer<typeof RecordOutsidePaymentSchema>;
 
+/**
+ * Import a Wise transfer the app has no payment row for, as an outside payment.
+ * Only the INTENT comes from the admin — who, which period, what it was for.
+ * The amount, the paid date and the status are read from Wise server-side.
+ */
+export const ImportWiseTransferSchema = PeriodKeySchema.extend({
+  workerId: uuid(),
+  transferId: z.string().regex(/^\d{1,20}$/, 'Not a Wise transfer number.'),
+  designations: z.array(OutsideDesignationSchema).max(12).default([]),
+  reference: z.string().trim().max(500).optional(),
+}).superRefine((val, ctx) => {
+  val.designations.forEach((d, i) => {
+    if (d.kind === 'other' && !d.label?.trim()) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Name the 'Other' designation.",
+        path: ['designations', i, 'label'],
+      });
+    }
+  });
+});
+export type ImportWiseTransferInput = z.infer<typeof ImportWiseTransferSchema>;
+
 /* ---------- off-cycle per-session / per-hour pay ---------- */
 
 export const OffCyclePayBasisSchema = z.enum(['per_session', 'per_hour']);
