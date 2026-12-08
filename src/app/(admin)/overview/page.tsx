@@ -114,6 +114,7 @@ const ExceptionsBlock = async ({ admin, companyId, today, period }: BlockProps) 
       isOwner: admin.isOwner,
       canCountersign: admin.canCountersign,
       unconfirmedWise: counts.unconfirmedWise,
+      wiseUnrecorded: counts.wiseUnrecorded,
       failedPayouts: counts.failedPayouts,
       payDate: counts.payDate,
       pendingTime: counts.pendingTime,

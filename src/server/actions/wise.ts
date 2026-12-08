@@ -33,7 +33,7 @@ import {
   heldPaymentReason,
   unpayablePeriodReason,
 } from '@/db/queries/payroll';
-import { fetchPeriodPayments } from '@/db/queries/wise';
+import { fetchPeriodPayments, setUnrecordedIgnored } from '@/db/queries/wise';
 import { type DraftPaymentRow, foreignRecipientRows, resolveDraftRow } from '@/lib/wise/draft-row';
 import type { MatchOutcomeReport } from '@/lib/wise/match-summary';
 import { type PullRecipientRow, planRecipientMatches } from '@/lib/wise/recipient-match';
@@ -68,8 +68,10 @@ import {
 } from '@/server/wise/service';
 import {
   importUnclaimedTransfer,
-  serviceUnclaimedTransfers,
-  type UnclaimedTransfer,
+  linkUnrecorded,
+  listUnrecorded,
+  syncUnrecorded,
+  type UnrecordedTransfer,
 } from '@/server/wise/unclaimed';
 import { ImportWiseTransferSchema } from '@/types/schemas/payroll';
 import {
@@ -80,12 +82,14 @@ import {
   WiseDraftSchema,
   WiseFindTransfersSchema,
   WiseGetRecipientSchema,
+  WiseIgnoreUnrecordedSchema,
   WiseLinkTransferSchema,
+  WiseLinkUnrecordedSchema,
   WiseMatchSchema,
   WiseStatusSchema,
-  WiseUnclaimedSchema,
   WiseUndoAttributionSchema,
   WiseUnlinkTransferSchema,
+  WiseUnrecordedSchema,
 } from '@/types/schemas/wise';
 
 export type WiseActionResult<T> = { ok: true; data: T } | { ok: false; error: string };
@@ -969,32 +973,90 @@ export async function wiseFindTransfersByRecipient(
 }
 
 /**
- * Admin: paid Wise transfers to this company's saved recipients that no payment
- * row holds — money sent from the Wise site the app never heard about.
- * Read-only; importing one is `importWiseTransfer` (actions/payroll.ts).
+ * Admin: Wise transfers to this company's saved recipients that no payment row
+ * holds — money sent from the Wise site the app never heard about — each with
+ * what the app recommends doing with it. Reads the stored findings (the
+ * 6-hourly cron keeps them current); `refresh` asks Wise first and reports how
+ * many it newly found.
  */
-export async function wiseUnclaimedTransfers(
+export async function wiseUnrecorded(
   args: unknown,
-): Promise<WiseActionResult<UnclaimedTransfer[]>> {
+): Promise<WiseActionResult<{ rows: UnrecordedTransfer[]; found: number | null }>> {
   try {
     const admin = await requireAdmin();
-    const parsed = WiseUnclaimedSchema.safeParse(args);
+    const parsed = WiseUnrecordedSchema.safeParse(args);
     if (!parsed.success) return fail(parsed.error.issues[0]?.message ?? 'Invalid input');
-    const { companyId, from } = parsed.data;
+    const { companyId, from, refresh } = parsed.data;
     if (!admin.isOwner && !admin.companyIds.includes(companyId))
       return fail('No access to this company.');
-    return ok(
-      await serviceUnclaimedTransfers(createServiceClient(), companyId, {
-        fromIso: from ? `${from}T00:00:00.000Z` : undefined,
-      }),
+    const db = createServiceClient();
+    const found = refresh
+      ? (
+          await syncUnrecorded(db, companyId, {
+            fromIso: from ? `${from}T00:00:00.000Z` : undefined,
+          })
+        ).found
+      : null;
+    if (found) revalidatePath('/overview');
+    return ok({ rows: await listUnrecorded(db, companyId), found });
+  } catch (e) {
+    return fail(e);
+  }
+}
+
+/** Admin: a found transfer paid a row the app already has — link it there. */
+export async function linkWiseUnrecorded(
+  args: unknown,
+): Promise<WiseActionResult<{ paymentId: string; amountPhp: number }>> {
+  try {
+    const admin = await requireAdmin();
+    const parsed = WiseLinkUnrecordedSchema.safeParse(args);
+    if (!parsed.success) return fail(parsed.error.issues[0]?.message ?? 'Invalid input');
+    if (!admin.isOwner && !admin.companyIds.includes(parsed.data.companyId))
+      return fail('No access to this company.');
+    const data = await linkUnrecorded(parsed.data, createServiceClient());
+    revalidatePath('/', 'layout');
+    return ok(data);
+  } catch (e) {
+    return fail(e);
+  }
+}
+
+/** Admin: stop reporting a found transfer (it was not payroll), or bring it back. */
+export async function ignoreWiseUnrecorded(args: unknown): Promise<WiseActionResult<null>> {
+  try {
+    const admin = await requireAdmin();
+    const parsed = WiseIgnoreUnrecordedSchema.safeParse(args);
+    if (!parsed.success) return fail(parsed.error.issues[0]?.message ?? 'Invalid input');
+    const { companyId, transferId, ignore, reason } = parsed.data;
+    if (!admin.isOwner && !admin.companyIds.includes(companyId))
+      return fail('No access to this company.');
+    const hit = await setUnrecordedIgnored(
+      createServiceClient(),
+      companyId,
+      transferId,
+      ignore ? { by: admin.email, reason: reason || null } : null,
     );
+    if (!hit) return fail('That transfer is no longer waiting — check Wise again.');
+    await logEvent({
+      companyId,
+      action: 'wise_match',
+      entity: 'wise_unrecorded_transfers',
+      detail: {
+        kind: ignore ? 'ignore_unrecorded' : 'restore_unrecorded',
+        transferId,
+        reason: reason ?? null,
+      },
+    });
+    revalidatePath('/overview');
+    return ok(null);
   } catch (e) {
     return fail(e);
   }
 }
 
 /**
- * Admin: import one of those transfers — recorded as an outside payment and
+ * Admin: record one of those transfers — recorded as an outside payment and
  * linked to the transfer in one step. The browser sends only the intent
  * (period, what it was for); amount, date and status are re-read from Wise.
  */

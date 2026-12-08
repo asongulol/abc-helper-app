@@ -40,7 +40,7 @@ import {
   wiseUndoAttribution,
   wiseUnlinkTransfer,
 } from '@/server/actions/wise';
-import type { UnclaimedTransfer } from '@/server/wise/unclaimed';
+import type { UnrecordedTransfer } from '@/server/wise/unclaimed';
 
 interface BatchesClientProps {
   companyId: string;
@@ -50,6 +50,9 @@ interface BatchesClientProps {
   clients: { id: string; name: string }[];
   /** Company roster, for recording an outside payment. */
   roster: OutsideRosterEntry[];
+  /** Wise transfers the scheduled check found with no payment row. */
+  unrecorded: UnrecordedTransfer[];
+  unrecordedError?: string;
 }
 
 /** Where a reconcile variance can land. Mirrors AttributionTarget server-side. */
@@ -59,7 +62,14 @@ const TARGETS = [
   { value: 'thirteenth_month', label: '13th month' },
 ] as const;
 
-export const BatchesClient = ({ companyId, periods, clients, roster }: BatchesClientProps) => {
+export const BatchesClient = ({
+  companyId,
+  periods,
+  clients,
+  roster,
+  unrecorded,
+  unrecordedError,
+}: BatchesClientProps) => {
   const idBatch = useId();
   const { notify } = useToast();
 
@@ -69,7 +79,7 @@ export const BatchesClient = ({ companyId, periods, clients, roster }: BatchesCl
   const [busy, setBusy] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   /** The "Check Wise" transfer being imported through the outside-payment form. */
-  const [importing, setImporting] = useState<UnclaimedTransfer | null>(null);
+  const [importing, setImporting] = useState<UnrecordedTransfer | null>(null);
   const [importedIds, setImportedIds] = useState<string[]>([]);
   /** Overview table: collapsed to the last 5 periods unless expanded… */
   const [showAllPeriods, setShowAllPeriods] = useState(false);
@@ -905,7 +915,13 @@ export const BatchesClient = ({ companyId, periods, clients, roster }: BatchesCl
 
       <WiseUnclaimedCard
         companyId={companyId}
+        initial={unrecorded}
+        initialError={unrecordedError ?? ''}
         hidden={importedIds}
+        onDone={async (pid) => {
+          await load();
+          if (pid) await openPeriod(pid);
+        }}
         onImport={(t) => {
           setImporting(t);
           // The form remounts on the new key — scroll once it has.

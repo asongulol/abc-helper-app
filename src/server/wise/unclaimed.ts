@@ -5,40 +5,58 @@
  * this: the transfer existed, its reference said what it was, and the 13th
  * run still offered the full amount because nothing in the app recorded it.
  *
- *   serviceUnclaimedTransfers  — read-only: the list, each with what its
- *                                reference suggests it was for.
- *   importUnclaimedTransfer    — record one as an outside payment and link the
- *                                transfer to that row, in one step.
+ * The app now checks on its own (the 6-hourly Wise cron) and keeps what it
+ * finds in `wise_unrecorded_transfers`, so the operator is TOLD — the Overview
+ * queue and the Review & Recon Batches card read that table — and each finding
+ * comes with a recommendation (src/lib/wise/recommend.ts) and an offer:
+ *
+ *   syncUnrecorded           — ask Wise, store what is new, drop what has
+ *                              since been claimed. The only part that calls Wise
+ *                              for a list.
+ *   listUnrecorded           — the stored findings, each with its recommendation.
+ *   importUnclaimedTransfer  — record one as an outside payment and link it.
+ *   linkUnrecorded           — it paid a row the app already has: link it there.
+ *   setUnrecordedIgnored     — not payroll (a loan, a gift): stop reporting it.
  *
  * The matcher (plan-match.ts) works the other way round — from payment rows
- * that lack a transfer. A transfer that matches one of THOSE is flagged
- * `likelyRow` here: link it on the period instead of importing it twice.
+ * that lack a transfer.
  */
 
 import 'server-only';
-import { officeToday } from '@/db/queries/payroll';
+import { fetchRates, fetchRoster, officeToday } from '@/db/queries/payroll';
 import {
+  deleteUnrecorded,
   fetchClaimedTransferIds,
+  fetchPaymentForLink,
   fetchTrackedRecipients,
   fetchUnlinkedRows,
+  fetchUnrecorded,
   findPaymentByTransferId,
+  insertUnrecorded,
 } from '@/db/queries/wise';
+import { payModelFor } from '@/lib/pay/expected-hours';
+import { resolveRate } from '@/lib/pay/rates';
+import { fullName } from '@/lib/payroll/mappers';
 import { bestSentDate } from '@/lib/wise/dates';
-import { referenceDesignation } from '@/lib/wise/reference';
+import { type Recommendation, recommendFor } from '@/lib/wise/recommend';
 import { WISE_PAID_STATES } from '@/lib/wise/types';
 import { logEvent } from '@/server/audit';
 import { recordOutsidePayment } from '@/server/outside-payment';
 import type { PayrollDeps } from '@/server/payroll';
-import type { ImportWiseTransferInput, OutsideDesignationKind } from '@/types/schemas/payroll';
+import type { ImportWiseTransferInput } from '@/types/schemas/payroll';
 import { realWiseApi, type WiseApi } from './api';
 import { mapLimit } from './plan-match';
 import { serviceLinkTransfer } from './service';
 
+type Db = PayrollDeps['serviceDb'];
+
 const DAY_MS = 86_400_000;
+/** How far back the scheduled check looks. */
+export const UNRECORDED_SCAN_DAYS = 90;
 /** findPaymentByTransferId wants a row to exclude; an import has none yet. */
 const NO_PAYMENT = '00000000-0000-0000-0000-000000000000';
 
-export interface UnclaimedTransfer {
+export interface UnrecordedTransfer {
   transferId: string;
   workerId: string;
   name: string;
@@ -46,76 +64,124 @@ export interface UnclaimedTransfer {
   /** Office-calendar day the money left Wise. */
   paidOn: string;
   reference: string | null;
-  /** What the reference says it was for; null = says nothing, the admin decides. */
-  suggestedKind: OutsideDesignationKind | null;
-  /** An unlinked row of this contractor for the same amount, on a period this
-   *  transfer could have paid — almost certainly the same money. */
-  likelyRow: { periodStart: string; periodEnd: string } | null;
+  status: 'new' | 'ignored';
+  foundAt: string;
+  ignoreReason: string | null;
+  recommendation: Recommendation;
 }
 
-/**
- * Paid Wise transfers since `fromIso` (default: 90 days) that went to a saved
- * recipient of one of this company's contractors and that no payment row holds.
- */
-export async function serviceUnclaimedTransfers(
-  db: PayrollDeps['serviceDb'],
+/** Paid transfers in the window, to a saved recipient, that no payment holds. */
+const scanWise = async (
+  db: Db,
   companyId: string,
-  opts: { fromIso?: string | undefined; nowMs?: number | undefined } = {},
-  api: WiseApi = realWiseApi,
-): Promise<UnclaimedTransfer[]> {
-  const now = opts.nowMs ?? Date.now();
-  const toIso = new Date(now).toISOString();
-  const fromIso = opts.fromIso ?? new Date(now - 90 * DAY_MS).toISOString();
+  fromIso: string,
+  toIso: string,
+  api: WiseApi,
+) => {
   const [tracked, claimed, all] = await Promise.all([
     fetchTrackedRecipients(db, companyId),
     fetchClaimedTransferIds(db),
     api.listTransfers({ fromIso, toIso }),
   ]);
-  const open = all.filter(
-    (t) =>
-      WISE_PAID_STATES.has(t.status) &&
-      !claimed.has(String(t.id)) &&
-      tracked.has(String(t.targetAccount ?? '')),
-  );
-  if (open.length === 0) return [];
+  const open = all.flatMap((t) => {
+    const who = tracked.get(String(t.targetAccount ?? ''));
+    return who && WISE_PAID_STATES.has(t.status) && !claimed.has(String(t.id))
+      ? [{ t, workerId: who.workerId }]
+      : [];
+  });
+  return { open, claimed };
+};
 
-  // The reference only comes back on the detail endpoint — one call each.
-  const details = await mapLimit(open, 5, (t) => api.getTransfer(t.id));
-  const unlinked = await fetchUnlinkedRows(db, companyId, [
-    ...new Set(open.map((t) => tracked.get(String(t.targetAccount))?.workerId ?? '')),
+/**
+ * Ask Wise and bring the stored findings up to date: new transfers are added,
+ * and a stored one is dropped once a payment holds it, or when it sits inside
+ * the scanned window and Wise no longer reports it as paid (bounced back).
+ * Ignored findings stay ignored. Returns what this run added — "newly found"
+ * is exactly that.
+ */
+export async function syncUnrecorded(
+  db: Db,
+  companyId: string,
+  opts: { fromIso?: string | undefined; nowMs?: number | undefined } = {},
+  api: WiseApi = realWiseApi,
+): Promise<{ found: number; open: number }> {
+  const now = opts.nowMs ?? Date.now();
+  const fromIso = opts.fromIso ?? new Date(now - UNRECORDED_SCAN_DAYS * DAY_MS).toISOString();
+  const [{ open, claimed }, stored] = await Promise.all([
+    scanWise(db, companyId, fromIso, new Date(now).toISOString(), api),
+    fetchUnrecorded(db, companyId),
   ]);
+  const have = new Set(stored.map((s) => s.transferId));
+  const openIds = new Set(open.map((o) => String(o.t.id)));
 
-  const out: UnclaimedTransfer[] = [];
-  for (const [i, t] of open.entries()) {
-    const who = tracked.get(String(t.targetAccount));
+  // The reference only comes back on the detail endpoint — one call each, and
+  // only for transfers not stored yet (the scheduled run re-sees the rest).
+  const fresh = open.filter((o) => !have.has(String(o.t.id)));
+  const details = await mapLimit(fresh, 5, (o) => api.getTransfer(o.t.id));
+  const rows = fresh.flatMap(({ t, workerId }, i) => {
     const d = details[i];
     const sentIso = (d && bestSentDate(d.dates)) ?? t.created ?? t.createdAt ?? null;
     const amountPhp = Number(d?.targetValue ?? t.targetValue ?? t.targetAmount ?? 0);
-    if (!who || !sentIso || !(amountPhp > 0)) continue;
-    const sentMs = new Date(sentIso).getTime();
-    // ponytail: same amount, sent from the period's start to 45 days past its
-    // end. Rows already pointing at a dead draft are not seen (they have a
-    // transfer id) — widen to those if the hint misses real cases.
-    const row = unlinked.find(
-      (r) =>
-        r.workerId === who.workerId &&
-        Math.abs(r.netPhp - amountPhp) < 0.005 &&
-        sentMs >= Date.parse(`${r.periodStart}T00:00:00Z`) &&
-        sentMs <= Date.parse(`${r.periodEnd}T00:00:00Z`) + 45 * DAY_MS,
-    );
-    const reference = d?.reference ?? null;
-    out.push({
-      transferId: String(t.id),
-      workerId: who.workerId,
-      name: who.name,
-      amountPhp,
-      paidOn: officeToday(new Date(sentIso)),
-      reference,
-      suggestedKind: referenceDesignation(reference),
-      likelyRow: row ? { periodStart: row.periodStart, periodEnd: row.periodEnd } : null,
+    return sentIso && amountPhp > 0
+      ? [
+          {
+            transferId: String(t.id),
+            workerId,
+            amountPhp,
+            paidOn: officeToday(new Date(sentIso)),
+            reference: d?.reference ?? null,
+          },
+        ]
+      : [];
+  });
+
+  // A day of slack on the edge: `paidOn` is an office-calendar day, the scan
+  // window is an instant.
+  const scannedFrom = officeToday(new Date(Date.parse(fromIso) + DAY_MS));
+  const gone = stored.filter(
+    (s) => claimed.has(s.transferId) || (!openIds.has(s.transferId) && s.paidOn >= scannedFrom),
+  );
+
+  await insertUnrecorded(db, companyId, rows);
+  await deleteUnrecorded(
+    db,
+    gone.map((g) => g.transferId),
+  );
+  const goneIds = new Set(gone.map((g) => g.transferId));
+  return {
+    found: rows.length,
+    open:
+      rows.length + stored.filter((s) => s.status === 'new' && !goneIds.has(s.transferId)).length,
+  };
+}
+
+/** The stored findings (ignored ones included), newest first, each with what the
+ *  app recommends doing with it. Reads the database only. */
+export async function listUnrecorded(db: Db, companyId: string): Promise<UnrecordedTransfer[]> {
+  const stored = await fetchUnrecorded(db, companyId);
+  if (stored.length === 0) return [];
+  const workerIds = [...new Set(stored.map((s) => s.workerId))];
+  const [roster, rates, unlinked] = await Promise.all([
+    fetchRoster(db, companyId),
+    fetchRates(db, companyId),
+    fetchUnlinkedRows(db, companyId, workerIds),
+  ]);
+  const byWorker = new Map(roster.map((r) => [r.workerId, r]));
+  // One row can only be offered to one transfer.
+  const offered = new Set<string>();
+  return stored.map((s) => {
+    const r = byWorker.get(s.workerId);
+    const recommendation = recommendFor(s, {
+      unlinked: unlinked.filter((u) => u.workerId === s.workerId && !offered.has(u.paymentId)),
+      rate: resolveRate(rates, s.workerId, s.paidOn, s.paidOn),
+      hireDate: r?.worker.hireDate ?? null,
+      salaried: r ? payModelFor(r.contract, r.payBasis) === 'salaried' : false,
+      thirteenthEligible: r?.worker.thirteenthMonthEligible ?? false,
+      healthAllowanceEligible: r?.worker.healthAllowanceEligible ?? false,
     });
-  }
-  return out.sort((a, b) => b.paidOn.localeCompare(a.paidOn) || a.name.localeCompare(b.name));
+    if (recommendation.action === 'link') offered.add(recommendation.paymentId);
+    return { ...s, name: (r && fullName(r.worker)) || s.workerId, recommendation };
+  });
 }
 
 /**
@@ -177,6 +243,7 @@ export async function importUnclaimedTransfer(
   // No window: the admin picked this transfer for this row, there is nothing
   // for the matcher's date guard to second-guess.
   await serviceLinkTransfer(serviceDb, paymentId, id, amountPhp, {}, api);
+  await deleteUnrecorded(serviceDb, [id]);
 
   await logEvent({
     companyId: input.companyId,
@@ -185,4 +252,48 @@ export async function importUnclaimedTransfer(
     detail: { kind: 'import', paymentId, transferId: id, amount_php: amountPhp, paid_on: paidOn },
   });
   return { paymentId, periodId, amountPhp, paidOn };
+}
+
+/**
+ * The transfer paid a row the app already has: link it there instead of
+ * recording the money a second time. Only for a stored finding, and only onto
+ * a row of the same contractor in the same company.
+ */
+export async function linkUnrecorded(
+  input: { companyId: string; transferId: string; paymentId: string },
+  db: Db,
+  api: WiseApi = realWiseApi,
+): Promise<{ paymentId: string; amountPhp: number }> {
+  const finding = (await fetchUnrecorded(db, input.companyId)).find(
+    (f) => f.transferId === input.transferId,
+  );
+  if (!finding) throw new Error('That transfer is no longer waiting — check Wise again.');
+  const row = await fetchPaymentForLink(db, input.paymentId);
+  if (!row || row.companyId !== input.companyId || row.workerId !== finding.workerId)
+    throw new Error("That payment is not this contractor's.");
+  if (row.wiseTransferId)
+    throw new Error(`That payment is already linked to transfer ${row.wiseTransferId}.`);
+
+  const res = await serviceLinkTransfer(
+    db,
+    input.paymentId,
+    input.transferId,
+    row.netPhp,
+    { reason: 'matched from the Wise check (same contractor, same amount)', note: row.note },
+    api,
+  );
+  await deleteUnrecorded(db, [input.transferId]);
+  await logEvent({
+    companyId: input.companyId,
+    action: 'wise_match',
+    entity: 'payments',
+    detail: {
+      kind: 'link_unrecorded',
+      paymentId: input.paymentId,
+      transferId: input.transferId,
+      wiseAmount: res.wiseAmount,
+      dbAmount: res.dbAmount,
+    },
+  });
+  return { paymentId: input.paymentId, amountPhp: res.wiseAmount };
 }

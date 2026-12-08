@@ -34,6 +34,8 @@ export const PAY_DATE_WARN_DAYS = 3;
 
 export interface AttentionCounts {
   unconfirmedWise: { count: number; php: number };
+  /** Paid Wise transfers the scheduled check found with no payment row (migration 53). */
+  wiseUnrecorded: { count: number; php: number; oldestDays: number | null };
   failedPayouts: { count: number; periodId: string | null };
   payDate: { periodId: string; payDate: string; daysLeft: number; unpaid: number } | null;
   pendingTime: { count: number; oldestDays: number | null };
@@ -100,6 +102,7 @@ export const fetchAttentionCounts = cache(
       summaries,
       countersign,
       invoices,
+      unrecorded,
     ] = await Promise.all([
       // Ghost/unfunded Wise drafts — owner-only (fixing one needs Wise access).
       isOwner
@@ -221,6 +224,12 @@ export const fetchAttentionCounts = cache(
       isOwner
         ? db.from('invoices').select('total_usd, amount_received_usd').eq('status', 'sent')
         : null,
+      // What the Wise check found and nobody has recorded, linked or ignored yet.
+      db
+        .from('wise_unrecorded_transfers')
+        .select('amount_php, paid_on')
+        .eq('company_id', companyId)
+        .eq('status', 'new'),
     ]);
 
     // Unconfirmed Wise links — sum in integer centavos.
@@ -293,8 +302,19 @@ export const fetchAttentionCounts = cache(
       0,
     );
 
+    const found = unrecorded.data ?? [];
+    const oldestFound = found.reduce<string | null>(
+      (min, r) => (min === null || r.paid_on < min ? r.paid_on : min),
+      null,
+    );
+
     return {
       unconfirmedWise: { count: wiseCount, php: wiseCentavos / 100 },
+      wiseUnrecorded: {
+        count: found.length,
+        php: found.reduce((sum, r) => sum + Math.round(Number(r.amount_php) * 100), 0) / 100,
+        oldestDays: oldestFound ? daysBetween(oldestFound, today) : null,
+      },
       failedPayouts: { count: failed.length, periodId: failed[0]?.pay_period_id ?? null },
       payDate,
       pendingTime: {

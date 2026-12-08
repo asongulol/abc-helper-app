@@ -497,7 +497,11 @@ export const fetchTrackedRecipients = async (
   return out;
 };
 
-/** A payment row no transfer is linked to — what an unclaimed transfer may have paid. */
+/**
+ * A payment row no transfer is linked to, on a batch that is no longer open —
+ * what an unrecorded transfer may have paid. Open batches are left out: their
+ * rows are still being calculated, so "this transfer paid it" cannot be true yet.
+ */
 export interface UnlinkedRow {
   paymentId: string;
   workerId: string;
@@ -514,13 +518,13 @@ export const fetchUnlinkedRows = async (
   if (workerIds.length === 0) return [];
   const { data, error } = await db
     .from('payments')
-    .select('id, worker_id, net_php, pay_periods(period_start, period_end)')
+    .select('id, worker_id, net_php, pay_periods(period_start, period_end, state)')
     .eq('company_id', companyId)
     .in('worker_id', workerIds)
     .is('wise_transfer_id', null);
   if (error) throw new Error(`fetchUnlinkedRows: ${error.message}`);
   return (data ?? []).flatMap((r) =>
-    r.pay_periods
+    r.pay_periods && r.pay_periods.state !== 'open'
       ? [
           {
             paymentId: r.id,
@@ -532,4 +536,128 @@ export const fetchUnlinkedRows = async (
         ]
       : [],
   );
+};
+
+// ─── the "not recorded" inbox (wise_unrecorded_transfers, migration 53) ─────────
+
+export interface UnrecordedRow {
+  transferId: string;
+  workerId: string;
+  amountPhp: number;
+  paidOn: string;
+  reference: string | null;
+  status: 'new' | 'ignored';
+  foundAt: string;
+  ignoreReason: string | null;
+}
+
+export const fetchUnrecorded = async (db: Db, companyId: string): Promise<UnrecordedRow[]> => {
+  const { data, error } = await db
+    .from('wise_unrecorded_transfers')
+    .select(
+      'transfer_id, worker_id, amount_php, paid_on, reference, status, found_at, ignore_reason',
+    )
+    .eq('company_id', companyId)
+    .order('paid_on', { ascending: false });
+  if (error) throw new Error(`fetchUnrecorded: ${error.message}`);
+  return (data ?? []).map((r) => ({
+    transferId: r.transfer_id,
+    workerId: r.worker_id,
+    amountPhp: Number(r.amount_php),
+    paidOn: r.paid_on,
+    reference: r.reference,
+    status: r.status === 'ignored' ? 'ignored' : 'new',
+    foundAt: r.found_at,
+    ignoreReason: r.ignore_reason,
+  }));
+};
+
+export const insertUnrecorded = async (
+  db: Db,
+  companyId: string,
+  rows: {
+    transferId: string;
+    workerId: string;
+    amountPhp: number;
+    paidOn: string;
+    reference: string | null;
+  }[],
+): Promise<void> => {
+  if (rows.length === 0) return;
+  // Upsert on the key: two checks racing (cron + the button) find the same transfer.
+  const { error } = await db.from('wise_unrecorded_transfers').upsert(
+    rows.map((r) => ({
+      transfer_id: r.transferId,
+      company_id: companyId,
+      worker_id: r.workerId,
+      amount_php: r.amountPhp,
+      paid_on: r.paidOn,
+      reference: r.reference,
+    })),
+    { onConflict: 'transfer_id', ignoreDuplicates: true },
+  );
+  if (error) throw new Error(`insertUnrecorded: ${error.message}`);
+};
+
+export const deleteUnrecorded = async (db: Db, transferIds: string[]): Promise<void> => {
+  if (transferIds.length === 0) return;
+  const { error } = await db
+    .from('wise_unrecorded_transfers')
+    .delete()
+    .in('transfer_id', transferIds);
+  if (error) throw new Error(`deleteUnrecorded: ${error.message}`);
+};
+
+/** Ignore (with who and why) or restore one finding; false when it is not there. */
+export const setUnrecordedIgnored = async (
+  db: Db,
+  companyId: string,
+  transferId: string,
+  ignore: { by: string; reason: string | null } | null,
+): Promise<boolean> => {
+  const { data, error } = await db
+    .from('wise_unrecorded_transfers')
+    .update(
+      ignore
+        ? {
+            status: 'ignored',
+            ignored_at: new Date().toISOString(),
+            ignored_by: ignore.by,
+            ignore_reason: ignore.reason,
+          }
+        : { status: 'new', ignored_at: null, ignored_by: null, ignore_reason: null },
+    )
+    .eq('company_id', companyId)
+    .eq('transfer_id', transferId)
+    .select('transfer_id');
+  if (error) throw new Error(`setUnrecordedIgnored: ${error.message}`);
+  return (data ?? []).length > 0;
+};
+
+/** The payment a recommended link points at, with what the link needs to check. */
+export const fetchPaymentForLink = async (
+  db: Db,
+  paymentId: string,
+): Promise<{
+  workerId: string;
+  companyId: string;
+  netPhp: number;
+  wiseTransferId: string | null;
+  note: string | null;
+} | null> => {
+  const { data, error } = await db
+    .from('payments')
+    .select('worker_id, company_id, net_php, wise_transfer_id, note')
+    .eq('id', paymentId)
+    .maybeSingle();
+  if (error) throw new Error(`fetchPaymentForLink: ${error.message}`);
+  return data
+    ? {
+        workerId: data.worker_id,
+        companyId: data.company_id,
+        netPhp: Number(data.net_php ?? 0),
+        wiseTransferId: data.wise_transfer_id,
+        note: data.note,
+      }
+    : null;
 };

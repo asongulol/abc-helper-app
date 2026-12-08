@@ -1667,6 +1667,48 @@ export type Database = {
           },
         ]
       }
+      wise_unrecorded_transfers: {
+        Row: {
+          amount_php: number
+          company_id: string
+          found_at: string
+          ignore_reason: string | null
+          ignored_at: string | null
+          ignored_by: string | null
+          paid_on: string
+          reference: string | null
+          status: string
+          transfer_id: string
+          worker_id: string
+        }
+        Insert: {
+          amount_php: number
+          company_id: string
+          found_at?: string
+          ignore_reason?: string | null
+          ignored_at?: string | null
+          ignored_by?: string | null
+          paid_on: string
+          reference?: string | null
+          status?: string
+          transfer_id: string
+          worker_id: string
+        }
+        Update: {
+          amount_php?: number
+          company_id?: string
+          found_at?: string
+          ignore_reason?: string | null
+          ignored_at?: string | null
+          ignored_by?: string | null
+          paid_on?: string
+          reference?: string | null
+          status?: string
+          transfer_id?: string
+          worker_id?: string
+        }
+        Relationships: []
+      }
       worker_companies: {
         Row: {
           bill_rate_usd: number | null
