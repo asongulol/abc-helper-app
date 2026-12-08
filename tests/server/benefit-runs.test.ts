@@ -36,6 +36,7 @@ const worker = (id: string, over: Record<string, unknown> = {}) => ({
   health_allowance_paid_on: null,
   thirteenth_month_paid_on: null,
   thirteenth_month_eligible: true,
+  pto_days_per_year: 12,
   ...over,
 });
 const link = (workerId: string, contract = 'FT', over: Record<string, unknown> = {}) => ({
@@ -455,6 +456,14 @@ describe('part-time: no standing 13th / HA, given only with a reason (owner rule
         partTime: true,
       });
     }
+    // Run indicators: contract + the standing benefits payroll applies.
+    const tags = Object.fromEntries(
+      (await quoteBenefitRun(run('bonus'), deps)).candidates.map((c) => [c.workerId, c.tags]),
+    );
+    expect(tags).toEqual({
+      'w-ana': { contract: 'FT', ha: true, thirteenth: true, ptoDays: 12 },
+      'w-pat': { contract: 'PT', ha: false, thirteenth: false, ptoDays: 0 },
+    });
     await expect(
       addBenefitRunLines(
         run('thirteenth', { lines: [{ workerId: 'w-pat', amountPhp: 5000 }] }),

@@ -42,7 +42,7 @@ import {
   type ThirteenthPortion,
   thirteenthRunPrefill,
 } from '@/lib/pay/benefit-runs';
-import { isPartTime, payModelFor } from '@/lib/pay/expected-hours';
+import { type BenefitTags, benefitTags, isPartTime, payModelFor } from '@/lib/pay/expected-hours';
 import { resolveRate } from '@/lib/pay/rates';
 import { centavosToPhp, fullName, isInactiveWorker } from '@/lib/payroll/mappers';
 import { logEvent } from '@/server/audit';
@@ -63,6 +63,8 @@ export type BenefitRunCandidate = {
   onRunPhp: number | null;
   /** Part-time: no entitlement, so the pre-fill is ₱0 and any amount needs a reason. */
   partTime: boolean;
+  /** Contract + standing benefits, shown beside the name. */
+  tags: BenefitTags;
 };
 
 export type BenefitRunQuote = {
@@ -241,6 +243,11 @@ export const quoteBenefitRun = async (
       paidEarlyOn,
       onRunPhp: onRunC === null ? null : centavosToPhp(centavos(onRunC)),
       partTime,
+      tags: benefitTags(r.contract, r.payBasis, {
+        ha: w.healthAllowanceEligible,
+        thirteenth: w.thirteenthMonthEligible,
+        ptoDays: w.ptoDaysPerYear ?? 0,
+      }),
     });
   }
   candidates.sort((a, b) => a.name.localeCompare(b.name));

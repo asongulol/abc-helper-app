@@ -29,6 +29,24 @@ export type Contract = 'FT' | 'PT' | 'PH' | 'PS' | 'PHS' | (string & {});
  */
 export const isPartTime = (contract: Contract | null | undefined): boolean => contract === 'PT';
 
+/** What a run row shows beside a name: the contract, and the standing benefits
+ *  payroll actually applies to it (none for part-time; 13th is salaried-only). */
+export type BenefitTags = { contract: string; ha: boolean; thirteenth: boolean; ptoDays: number };
+export const benefitTags = (
+  contract: Contract | null | undefined,
+  payBasis: string | null | undefined,
+  flags: { ha: boolean; thirteenth: boolean; ptoDays: number },
+): BenefitTags => {
+  const standing = !isPartTime(contract);
+  return {
+    contract: contract ?? '—',
+    ha: standing && flags.ha,
+    thirteenth:
+      standing && flags.thirteenth && payModelFor(contract ?? '', payBasis) === 'salaried',
+    ptoDays: standing ? flags.ptoDays : 0,
+  };
+};
+
 export const dayHoursFor = (contract: Contract): number =>
   contract === 'PT'
     ? PT_DAY_HOURS

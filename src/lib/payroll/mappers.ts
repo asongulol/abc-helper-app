@@ -67,6 +67,8 @@ export type RosterRow = {
     /** workers.thirteenth_month_paid_on — this year's 13th was paid outside the run. */
     thirteenthMonthPaidOn?: string | null;
     thirteenthMonthEligible: boolean;
+    /** workers.pto_days_per_year — display only (run indicators). */
+    ptoDaysPerYear?: number;
   };
 };
 
