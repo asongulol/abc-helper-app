@@ -18,6 +18,7 @@ import type { AnnouncementRow } from '@/db/queries/config';
 import type { RosterWorker } from '@/db/queries/workers';
 import { clientAlias } from '@/lib/clients';
 import { fullName } from '@/lib/names';
+import { isPartTime } from '@/lib/pay/expected-hours';
 import type { RateRow } from '@/lib/pay/rates';
 import { payoutMethodLabel } from '@/lib/payroll/status-pills';
 import { setContractorLinkStatus, terminateContractor } from '@/server/actions/contractors';
@@ -75,14 +76,14 @@ const BENEFITS: ReadonlyArray<{
     key: '13th',
     label: '13th month',
     short: () => '13th',
-    has: (w) => w.thirteenthMonthEligible,
+    has: (w) => w.thirteenthMonthEligible && !isPartTime(w.contract),
     paidOn: (w) => w.thirteenthMonthPaidOn,
   },
   {
     key: 'ha',
     label: 'Health allowance',
     short: () => 'HA',
-    has: (w) => w.healthAllowanceEligible,
+    has: (w) => w.healthAllowanceEligible && !isPartTime(w.contract),
     paidOn: (w) => w.healthAllowancePaidOn,
   },
   {
@@ -95,7 +96,7 @@ const BENEFITS: ReadonlyArray<{
     key: 'pto',
     label: 'PTO',
     short: (w) => `PTO ${w.ptoDaysPerYear}d`,
-    has: (w) => w.ptoDaysPerYear > 0,
+    has: (w) => w.ptoDaysPerYear > 0 && !isPartTime(w.contract),
   },
 ];
 

@@ -42,7 +42,7 @@ import {
   type ThirteenthPortion,
   thirteenthRunPrefill,
 } from '@/lib/pay/benefit-runs';
-import { payModelFor } from '@/lib/pay/expected-hours';
+import { isPartTime, payModelFor } from '@/lib/pay/expected-hours';
 import { resolveRate } from '@/lib/pay/rates';
 import { centavosToPhp, fullName, isInactiveWorker } from '@/lib/payroll/mappers';
 import { logEvent } from '@/server/audit';
@@ -61,6 +61,8 @@ export type BenefitRunCandidate = {
   paidEarlyOn: string | null;
   /** Already on this run's open batch — remove that line to change it. */
   onRunPhp: number | null;
+  /** Part-time: no entitlement, so the pre-fill is ₱0 and any amount needs a reason. */
+  partTime: boolean;
 };
 
 export type BenefitRunQuote = {
@@ -131,6 +133,9 @@ const toMinor = (major: number | null | undefined) => majorToMinor(Number(major 
  *   thirteenth — 13th flag + salaried; a fully-paid contractor STAYS at ₱0.
  *   ha         — HA flag + 180 days from hire on the run date; dropped once
  *                this year's HA is paid (a payment row, or paid-early date).
+ * A PART-TIMER has no 13th / HA entitlement (isPartTime) but is still listed
+ * on those runs at ₱0, flags and the 180 days aside: giving one is the
+ * admin's call, and an amount off the pre-fill already demands a reason.
  */
 export const quoteBenefitRun = async (
   input: RunInput,
@@ -193,11 +198,13 @@ export const quoteBenefitRun = async (
     if (isInactiveWorker(w.status, r.linkStatus)) continue;
     const paidC = paidByWorker.get(r.workerId) ?? 0;
     const onRunC = onRunByWorker.get(r.workerId) ?? null;
+    const partTime = runType !== 'bonus' && isPartTime(r.contract);
     if (runType === 'thirteenth') {
-      if (!w.thirteenthMonthEligible || payModelFor(r.contract, r.payBasis) !== 'salaried')
-        continue;
+      if (payModelFor(r.contract, r.payBasis) !== 'salaried') continue;
+      if (!partTime && !w.thirteenthMonthEligible) continue;
     } else if (runType === 'ha') {
-      if (!w.healthAllowanceEligible || !haRunEligible(w.hireDate, runDate)) continue;
+      if (!partTime && (!w.healthAllowanceEligible || !haRunEligible(w.hireDate, runDate)))
+        continue;
       const paidElsewhere = paidC - (onRunC ?? 0) > 0;
       if (paidElsewhere || w.healthAllowancePaidOn?.slice(0, 4) === year) continue;
     }
@@ -211,8 +218,9 @@ export const quoteBenefitRun = async (
       runType === 'thirteenth' && w.thirteenthMonthPaidOn?.slice(0, 4) === year
         ? w.thirteenthMonthPaidOn
         : null;
-    const prefill =
-      runType === 'thirteenth'
+    const prefill = partTime
+      ? centavos(0)
+      : runType === 'thirteenth'
         ? thirteenthRunPrefill({
             rate,
             hireDate: w.hireDate,
@@ -232,6 +240,7 @@ export const quoteBenefitRun = async (
       paidThisYearPhp: centavosToPhp(centavos(paidC)),
       paidEarlyOn,
       onRunPhp: onRunC === null ? null : centavosToPhp(centavos(onRunC)),
+      partTime,
     });
   }
   candidates.sort((a, b) => a.name.localeCompare(b.name));
@@ -304,7 +313,9 @@ export const addBenefitRunLines = async (
       throw new Error(
         runType === 'bonus'
           ? `Add a note for ${c.name}'s bonus.`
-          : `Give a reason for changing ${c.name}'s amount.`,
+          : c.partTime
+            ? `${c.name} is part-time — give a reason for paying this.`
+            : `Give a reason for changing ${c.name}'s amount.`,
       );
     return { c, amountPhp: l.amountPhp, reason };
   });
@@ -373,6 +384,7 @@ export const addBenefitRunLines = async (
         worker: p.c.workerId,
         amount_php: p.amountPhp,
         prefill_php: p.c.prefillPhp,
+        ...(p.c.partTime ? { part_time: true } : {}),
         ...(p.reason ? { reason: p.reason } : {}),
       })),
     },

@@ -19,6 +19,7 @@ import {
   noBenefits,
 } from '@/lib/pay/benefit-runs';
 import { composeNet, type MiscItem, miscTotal } from '@/lib/pay/calc';
+import { isPartTime } from '@/lib/pay/expected-hours';
 import type { RateRow } from '@/lib/pay/rates';
 import { type ReceiptInput, receiptFromPaymentRow } from '@/lib/pay/receipt';
 import {
@@ -101,6 +102,9 @@ export const fetchRoster = async (db: Db, companyId: string): Promise<RosterRow[
   if (error) throw new Error(`worker_companies: ${error.message}`);
   return (data ?? []).map((l) => {
     const w = l.workers;
+    // Part-time = no standing HA / 13th (isPartTime): the flags read as off
+    // here, the one place every payroll reader takes them from.
+    const standing = !isPartTime(l.contract);
     return {
       workerId: l.worker_id,
       contract: l.contract,
@@ -114,11 +118,11 @@ export const fetchRoster = async (db: Db, companyId: string): Promise<RosterRow[
         hireDate: w?.hire_date ?? null,
         status: w?.status ?? null,
         payoutMethod: w?.payout_method ?? null,
-        healthAllowanceEligible: w?.health_allowance_eligible ?? false,
+        healthAllowanceEligible: standing && (w?.health_allowance_eligible ?? false),
         healthAllowanceDate: w?.health_allowance_date ?? null,
         healthAllowancePaidOn: w?.health_allowance_paid_on ?? null,
         thirteenthMonthPaidOn: w?.thirteenth_month_paid_on ?? null,
-        thirteenthMonthEligible: w?.thirteenth_month_eligible ?? false,
+        thirteenthMonthEligible: standing && (w?.thirteenth_month_eligible ?? false),
       },
     };
   });

@@ -21,6 +21,14 @@ export const PT_DAY_HOURS = 4;
  */
 export type Contract = 'FT' | 'PT' | 'PH' | 'PS' | 'PHS' | (string & {});
 
+/**
+ * Owner rule (2026-12-08): a part-time engagement carries no standing 13th
+ * month, health allowance or PTO, whatever the profile flags say. A 13th or
+ * HA can still be GIVEN to a part-timer — a benefit line with an amount and a
+ * reason (src/server/benefit-runs.ts); PTO has no exception.
+ */
+export const isPartTime = (contract: Contract | null | undefined): boolean => contract === 'PT';
+
 export const dayHoursFor = (contract: Contract): number =>
   contract === 'PT'
     ? PT_DAY_HOURS

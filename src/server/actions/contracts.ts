@@ -36,6 +36,7 @@ import { humanizeError } from '@/lib/errors';
 import { centavosToPhp } from '@/lib/format';
 import { centavos, majorToMinor, mulRatioMinor } from '@/lib/money';
 import { fullName } from '@/lib/names';
+import { isPartTime } from '@/lib/pay/expected-hours';
 import { type PtoYearBalance, ptoAccrual } from '@/lib/pay/pto';
 import { dayBefore, resolveRate } from '@/lib/pay/rates';
 import {
@@ -207,12 +208,20 @@ export async function getPtoBalance(args: unknown): Promise<ActionResult<PtoBala
     return { ok: false, error: 'No access to this company.' };
   try {
     const db = await createServerSupabase();
-    const [years, worker] = await Promise.all([
+    const [years, worker, link] = await Promise.all([
       fetchPtoYears(db, workerId, companyId),
       db.from('workers').select('pto_days_per_year').eq('id', workerId).maybeSingle(),
+      db
+        .from('worker_companies')
+        .select('contract')
+        .eq('worker_id', workerId)
+        .eq('company_id', companyId)
+        .maybeSingle(),
     ]);
     if (worker.error) throw new Error(`workers: ${worker.error.message}`);
-    const capDays = worker.data?.pto_days_per_year ?? 12;
+    if (link.error) throw new Error(`worker_companies: ${link.error.message}`);
+    // Part-time earns no PTO (isPartTime) — a ₱0 cap, so days taken show as owed.
+    const capDays = isPartTime(link.data?.contract) ? 0 : (worker.data?.pto_days_per_year ?? 12);
     return { ok: true, data: { capDays, years: ptoAccrual(years, capDays) } };
   } catch (err) {
     return { ok: false, error: humanizeError(err, 'Could not load PTO.') };
