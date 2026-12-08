@@ -297,3 +297,102 @@ describe('regular runs see benefit runs', () => {
     expect(tables.pay_periods).toHaveLength(3);
   });
 });
+
+describe('stacking benefit lines onto another batch (one combined payout)', () => {
+  /** The open regular run the lines are stacked on. */
+  const DEC = {
+    ...MAY,
+    id: 'pp-dec',
+    period_start: '2026-12-01',
+    period_end: '2026-12-15',
+    pay_date: '2026-12-31',
+    state: 'open',
+  };
+  const onDec = (runType: 'bonus' | 'thirteenth' | 'ha', over: Record<string, unknown> = {}) =>
+    run(runType, { periodId: DEC.id, ...over });
+  const decRow = (tables: Tables, workerId: string) =>
+    tables.payments.find((p) => p.pay_period_id === DEC.id && p.worker_id === workerId);
+
+  it('13th and HA land on the regular run, on ONE row, and open no batch of their own', async () => {
+    const { deps, tables } = mk(seed({ pay_periods: [MAY, DEC] }));
+    const quote = await quoteBenefitRun(onDec('thirteenth'), deps);
+    expect(quote).toMatchObject({ batchId: DEC.id, stacked: true, runDate: '2026-12-15' });
+
+    await addBenefitRunLines(
+      onDec('thirteenth', { lines: [{ workerId: 'w-ana', amountPhp: 10000 }] }),
+      deps,
+    );
+    await addBenefitRunLines(
+      onDec('ha', { lines: [{ workerId: 'w-ana', amountPhp: 20000 }] }),
+      deps,
+    );
+
+    expect(tables.pay_periods).toHaveLength(2);
+    expect(tables.off_cycle_pay_items.map((r) => [r.pay_period_id, r.basis])).toEqual([
+      [DEC.id, 'thirteenth'],
+      [DEC.id, 'ha'],
+    ]);
+    expect(tables.payments.filter((p) => p.worker_id === 'w-ana')).toHaveLength(1);
+    expect(decRow(tables, 'w-ana')).toMatchObject({
+      thirteenth_month_php: 10000,
+      health_allowance_php: 20000,
+      net_php: 30000,
+    });
+    // The 13th "also accrued on" warning sees a line as well as the tick.
+    expect(await fetchThirteenthAccrualPeriods(deps.db, COMPANY, 2026, 'another')).toEqual([
+      '2026-12-01 → 2026-12-15',
+    ]);
+  });
+
+  it('removing one stacked line takes ITS amount off the row and leaves the rest', async () => {
+    const { deps, tables } = mk(seed({ pay_periods: [MAY, DEC] }));
+    await addBenefitRunLines(
+      onDec('thirteenth', { lines: [{ workerId: 'w-ana', amountPhp: 10000 }] }),
+      deps,
+    );
+    await addBenefitRunLines(
+      onDec('ha', { lines: [{ workerId: 'w-ana', amountPhp: 20000 }] }),
+      deps,
+    );
+    const t13 = tables.off_cycle_pay_items.find((r) => r.basis === 'thirteenth');
+
+    await removeOffCycleEntry(
+      { companyId: COMPANY, itemId: String(t13?.id), reason: 'Paid in January instead' },
+      deps,
+    );
+    // The stored 13th must not survive the rebuild just because the engine's is ₱0.
+    expect(decRow(tables, 'w-ana')).toMatchObject({
+      thirteenth_month_php: 0,
+      health_allowance_php: 20000,
+      net_php: 20000,
+    });
+  });
+
+  it('refuses a bonus line over a hand-typed bonus, and any line on a closed batch', async () => {
+    const { deps, tables } = mk(
+      seed({
+        pay_periods: [MAY, DEC],
+        payments: [
+          {
+            id: 'pay-ben-dec',
+            company_id: COMPANY,
+            pay_period_id: DEC.id,
+            worker_id: 'w-ben',
+            gross_php: 10000,
+            bonus_php: 3000,
+            net_php: 13000,
+            status: 'draft',
+          },
+        ],
+      }),
+    );
+    await expect(
+      addBenefitRunLines(
+        onDec('bonus', { lines: [{ workerId: 'w-ben', amountPhp: 5000, reason: 'Q4' }] }),
+        deps,
+      ),
+    ).rejects.toThrow(/already has a ₱3,000 bonus typed/);
+    await expect(quoteBenefitRun(run('ha', { periodId: MAY.id }), deps)).rejects.toThrow(/paid/i);
+    expect(tables.off_cycle_pay_items).toHaveLength(0);
+  });
+});

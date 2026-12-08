@@ -53,6 +53,7 @@ import type { Database } from '@/db/types';
 import { holdFor } from '@/lib/contracts/package';
 import { periodFor } from '@/lib/dates/periods';
 import type { Centavos } from '@/lib/money';
+import type { BenefitBasis } from '@/lib/pay/benefit-runs';
 import { salariedCatchUpAmount } from '@/lib/pay/catch-up';
 import { expectedHours, payModelFor } from '@/lib/pay/expected-hours';
 import { resolveHolidaysForRange } from '@/lib/pay/holidays';
@@ -382,6 +383,12 @@ export const recomputeWorkerDraft = async (
      * worker's pay is the sum of their off_cycle_pay_items on this batch.
      */
     offCycleOnly?: boolean;
+    /**
+     * A benefit line of this basis was just REMOVED: forget the stored amount
+     * for that column, or the merge below keeps it over the engine's zero (#84)
+     * and the removed bonus / 13th / HA stays on the row.
+     */
+    dropStored?: BenefitBasis;
   },
   deps?: PayrollDeps,
 ): Promise<{ netPhp: number | null }> => {
@@ -452,7 +459,18 @@ export const recomputeWorkerDraft = async (
   // RP-20: the engine owns what it computes; the row owns what a human typed.
   // Without this merge the rebuild upserted the raw draft and deleted the
   // worker's Misc items, bonus, PDD lunch and gross override.
-  const existing = await fetchPaymentForWorker(db, args.periodId, args.workerId);
+  const stored = await fetchPaymentForWorker(db, args.periodId, args.workerId);
+  const existing =
+    stored && args.dropStored
+      ? {
+          ...stored,
+          ...(args.dropStored === 'bonus'
+            ? { bonusPhp: 0 }
+            : args.dropStored === 'thirteenth'
+              ? { t13Php: 0 }
+              : { haPhp: 0 }),
+        }
+      : stored;
   const drafts = engineDrafts.map((d) => mergeManualColumns(d, existing));
   await upsertDraftPayments(db, args.companyId, args.periodId, drafts);
   await syncPackageHolds(

@@ -385,6 +385,8 @@ export const BenefitRunQuoteSchema = z.object({
   runType: BenefitRunTypeSchema,
   /** 13th runs only; the service defaults to half. */
   portion: z.enum(['half', 'full']).optional(),
+  /** Stack the lines onto this open batch instead of the run type's own. */
+  periodId: uuid().optional(),
 });
 
 export const AddBenefitRunLinesSchema = BenefitRunQuoteSchema.extend({
