@@ -39,8 +39,11 @@ export function PtoCard({ workerId, companyId }: { workerId: string; companyId: 
         Balance <strong>{latest ? days(latest.balanceDays) : '—'}</strong>
         <span className="muted" style={{ fontSize: 12 }}>
           {' '}
-          · {ACCRUAL_DAYS} days per {FULL_TIME_HOURS.toLocaleString('en-US')} approved hours, capped
-          at {data.capDays} a year · carries over up to {BALANCE_CEILING_DAYS} days · reference only
+          ·{' '}
+          {data.capDays === 0
+            ? 'no PTO on this engagement (part-time, or 0 days a year)'
+            : `${ACCRUAL_DAYS} days per ${FULL_TIME_HOURS.toLocaleString('en-US')} approved hours, capped at ${data.capDays} a year · carries over up to ${BALANCE_CEILING_DAYS} days`}{' '}
+          · reference only
         </span>
       </p>
       {data.years.length > 0 && (

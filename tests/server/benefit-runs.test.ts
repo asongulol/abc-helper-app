@@ -425,3 +425,52 @@ describe('stacking benefit lines onto another batch (one combined payout)', () =
     expect(tables.off_cycle_pay_items).toHaveLength(0);
   });
 });
+
+describe('part-time: no standing 13th / HA, given only with a reason (owner rule 2026-12-08)', () => {
+  // Flags ON and hired 3 days ago: neither the flag nor the 180 days is what decides.
+  const pt = () =>
+    mk(
+      seed({
+        workers: [worker('w-ana'), worker('w-pat', { hire_date: '2026-11-27' })],
+        worker_companies: [link('w-ana'), link('w-pat', 'PT')],
+        rates: [rate('w-ana', 10000), rate('w-pat', 10000)],
+      }),
+    );
+
+  it('the roster reads a part-timer as not entitled, whatever the flags say', async () => {
+    const { deps } = pt();
+    const roster = await fetchRosterForPeriod(deps.db, COMPANY, '2026-12-01');
+    const pat = roster.find((r) => r.workerId === 'w-pat')?.worker;
+    expect(pat).toMatchObject({ thirteenthMonthEligible: false, healthAllowanceEligible: false });
+    const ana = roster.find((r) => r.workerId === 'w-ana')?.worker;
+    expect(ana).toMatchObject({ thirteenthMonthEligible: true, healthAllowanceEligible: true });
+  });
+
+  it('13th and HA runs list them at ₱0, and paying one needs a reason', async () => {
+    const { deps, tables } = pt();
+    for (const type of ['thirteenth', 'ha'] as const) {
+      const q = await quoteBenefitRun(run(type), deps);
+      expect(q.candidates.find((c) => c.workerId === 'w-pat')).toMatchObject({
+        prefillPhp: 0,
+        partTime: true,
+      });
+    }
+    await expect(
+      addBenefitRunLines(
+        run('thirteenth', { lines: [{ workerId: 'w-pat', amountPhp: 5000 }] }),
+        deps,
+      ),
+    ).rejects.toThrow('part-time — give a reason');
+    const res = await addBenefitRunLines(
+      run('thirteenth', {
+        lines: [{ workerId: 'w-pat', amountPhp: 5000, reason: 'owner approved' }],
+      }),
+      deps,
+    );
+    expect(tables.payments.find((p) => p.pay_period_id === res.batchId)).toMatchObject({
+      worker_id: 'w-pat',
+      thirteenth_month_php: 5000,
+      net_php: 5000,
+    });
+  });
+});

@@ -295,7 +295,9 @@ export const BenefitRunModal = ({
                             {c.name}
                             {runType !== 'bonus' && (
                               <div className="muted" style={{ fontSize: 11 }}>
-                                pre-fill {peso(c.prefillPhp)}
+                                {c.partTime
+                                  ? 'Part-time — not entitled; needs a reason'
+                                  : `pre-fill ${peso(c.prefillPhp)}`}
                               </div>
                             )}
                           </td>

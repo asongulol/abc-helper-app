@@ -199,6 +199,12 @@ export function ProfileTab({
           />
         </Field>
       </div>
+      {form.contract === 'PT' && (
+        <p className="muted" style={{ fontSize: 12, margin: '16px 0 0' }}>
+          Part-time: no 13th month, health allowance or PTO — the settings below are ignored. To
+          give a 13th or health allowance anyway, add it on a payroll batch with a reason.
+        </p>
+      )}
       <div style={{ display: 'flex', gap: 24, marginTop: 16 }}>
         <label
           style={{

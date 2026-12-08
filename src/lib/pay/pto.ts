@@ -2,8 +2,8 @@
  * PTO accrual, reference only (docs/CONTRACT-CHANGE-WIZARD-PLAN.md decision 7):
  * a full-time year (2,080 h) earns 12 days, capped at the contract's days per
  * year; a day used is 8 h of PTO from the Hubstaff sync; the balance carries
- * over year to year up to a 30-day ceiling. Part-timers use the same formula
- * and simply reach less. Calculate never reads this.
+ * over year to year up to a 30-day ceiling. Part-timers earn none (owner rule
+ * 2026-12-08): the caller passes a cap of 0. Calculate never reads this.
  */
 
 export const FULL_TIME_HOURS = 2080;
