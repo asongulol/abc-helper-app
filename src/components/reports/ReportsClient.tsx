@@ -8,6 +8,8 @@
  *   3. Contractor Pay Summary (date range + contractor picker + CSV exports)
  *   4. Contractor pay & hours history (single-contractor picker + CSV)
  *   5. Avg. Weekly Activity (contractor picker)
+ * Block 6, the custom contractor report, is its own file (ContractorReport.tsx)
+ * and is rendered after this component by the page.
  *
  * Admin money renders via money() ("PHP " prefix); USD reference via
  * money(x,'USD') ("$"). Data comes pre-computed from getReportsData; the
