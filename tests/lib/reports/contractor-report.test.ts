@@ -10,6 +10,7 @@ import {
   payTotals,
   REPORT_FIELDS,
   type ReportCtx,
+  SavedReportSchema,
   SUGGESTED_REPORTS,
 } from '@/lib/reports/contractor-report';
 
@@ -55,7 +56,7 @@ const ctxFor = (years: Set<string>, months: Set<string>): ReportCtx => ({
     { workerId: 'w1', amountPhp: '25000.50', effectiveStart: '2026-01-01', effectiveEnd: null },
   ],
   extras: { w1: { clients: 'Acme', endedOn: '2026-11-30' } },
-  pay: payTotals(SUMMARY, { years, months }),
+  pay: payTotals(SUMMARY, { years, months, day: '' }),
 });
 const CTX = ctxFor(set('2026'), set('03'));
 
@@ -110,7 +111,11 @@ describe('report builder', () => {
   });
 
   it('filters contractors by year and month on the chosen date', () => {
-    const win = (y: string[], m: string[]) => ({ years: set(...y), months: set(...m) });
+    const win = (y: string[], m: string[], day = '') => ({
+      years: set(...y),
+      months: set(...m),
+      day,
+    });
     expect(matchesWindow(W, 'hire', win([], []), CTX)).toBe(true);
     expect(matchesWindow(W, 'hire', win(['2024'], ['03']), CTX)).toBe(true);
     expect(matchesWindow(W, 'hire', win(['2026'], ['03']), CTX)).toBe(false);
@@ -118,6 +123,10 @@ describe('report builder', () => {
     expect(matchesWindow(W, 'anniversary', win(['2026'], ['03']), CTX)).toBe(true);
     expect(matchesWindow(W, 'birthday', win(['2026'], ['07']), CTX)).toBe(true);
     expect(matchesWindow(W, 'birthday', win([], ['08']), CTX)).toBe(false);
+    // Day of the month narrows further: born on the 15th, hired on the 1st.
+    expect(matchesWindow(W, 'birthday', win([], ['07'], '15'), CTX)).toBe(true);
+    expect(matchesWindow(W, 'birthday', win([], ['07'], '16'), CTX)).toBe(false);
+    expect(matchesWindow(W, 'hire', win([], [], '01'), CTX)).toBe(true);
     expect(matchesWindow(W, 'ended', win(['2026'], ['11']), CTX)).toBe(true);
     expect(matchesWindow(W, 'pay', win(['2026'], ['03']), CTX)).toBe(true);
     expect(matchesWindow(W, 'pay', win(['2023'], []), ctxFor(set('2023'), set()))).toBe(false);
@@ -129,6 +138,23 @@ describe('report builder', () => {
     for (const r of SUGGESTED_REPORTS) {
       expect(r.fields.filter((k) => !keys.includes(k))).toEqual([]);
     }
+  });
+
+  it('accepts a well-formed saved report and rejects a malformed one', () => {
+    const ok = {
+      name: ' March birthdays ',
+      fields: ['dateOfBirth'],
+      statuses: ['active'],
+      match: 'birthday',
+      sort: 'name',
+      years: [],
+      months: ['03'],
+      day: '',
+    };
+    expect(SavedReportSchema.parse(ok).name).toBe('March birthdays');
+    expect(SavedReportSchema.safeParse({ ...ok, months: ['13'] }).success).toBe(false);
+    expect(SavedReportSchema.safeParse({ ...ok, day: '32' }).success).toBe(false);
+    expect(SavedReportSchema.safeParse({ ...ok, fields: [] }).success).toBe(false);
   });
 
   it('escapes profile text in the PDF view', () => {

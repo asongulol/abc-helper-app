@@ -4,7 +4,7 @@ import { ContractorReport } from '@/components/reports/ContractorReport';
 import { ReportsClient } from '@/components/reports/ReportsClient';
 import { createServerSupabase } from '@/db/clients/server';
 import { fetchRates } from '@/db/queries/payroll';
-import { fetchContractorExtras } from '@/db/queries/reports';
+import { fetchContractorExtras, fetchSavedReports } from '@/db/queries/reports';
 import { fetchRoster } from '@/db/queries/workers';
 import { getReportsData } from '@/server/actions/reports-detail';
 import { getCurrentAdmin } from '@/server/auth/admin';
@@ -33,9 +33,10 @@ export default async function ReportsPage() {
   // the ⌘K palette).
   const db = await createServerSupabase();
   const roster = await fetchRoster(db, companyId);
-  const [res, rates, extras] = await Promise.all([
+  const [res, rates, savedReports, extras] = await Promise.all([
     getReportsData(companyId),
     fetchRates(db, companyId),
+    fetchSavedReports(db, companyId),
     fetchContractorExtras(
       db,
       companyId,
@@ -55,6 +56,8 @@ export default async function ReportsPage() {
     <>
       <ReportsClient companyId={companyId} data={res.data} />
       <ContractorReport
+        companyId={companyId}
+        savedReports={savedReports}
         roster={roster}
         rates={rates}
         extras={extras}

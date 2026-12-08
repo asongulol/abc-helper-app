@@ -8,6 +8,7 @@
  * entry in SUGGESTED_REPORTS.
  */
 
+import { z } from 'zod';
 import type { RosterWorker } from '@/db/queries/workers';
 import { csvEscape } from '@/lib/csv';
 import { fullName } from '@/lib/names';
@@ -155,7 +156,7 @@ export const REPORT_FIELDS: readonly ReportField[] = [
     ['role', 'Role', (w) => s(w.role)],
     ['clients', 'Clients', extra('clients')],
     ['weeklyHours', 'Weekly hours', (w) => s(w.weeklyHours)],
-    ['shift', 'Shift', (w) => [w.shiftStart, w.shiftEnd].filter(Boolean).join('–')],
+    ['shift', 'Shift', (w) => [w.shiftStart, w.shiftEnd].filter(Boolean).join(' - ')],
     ['startedOn', 'Engagement start', extra('startedOn')],
     ['endedOn', 'Engagement end', extra('endedOn')],
     ['hubstaffName', 'Hubstaff name', (w) => s(w.hubstaffName)],
@@ -256,26 +257,28 @@ export const REPORT_FIELDS: readonly ReportField[] = [
 // Year / month window
 // ---------------------------------------------------------------------------
 
-/** Which date the year/month filter tests. Anniversary and birthday recur, so they test the month only. */
+/** Which date the year/month filter tests. Anniversary and birthday recur, so they test the month and day only. */
 export type Match = 'hire' | 'anniversary' | 'birthday' | 'ended' | 'pay';
 export const MATCH_LABELS: Record<Match, string> = {
   hire: 'Hired in',
-  anniversary: 'Work anniversary in (month)',
-  birthday: 'Birthday in (month)',
+  anniversary: 'Work anniversary on (month / day)',
+  birthday: 'Birthday on (month / day)',
   ended: 'Engagement ended in',
   pay: 'Has pay in',
 };
 
-type Window = { years: ReadonlySet<string>; months: ReadonlySet<string> };
+/** `day` is a two-digit day of the month, or '' for any day. */
+export type Window = { years: ReadonlySet<string>; months: ReadonlySet<string>; day: string };
 
 export const inWindow = (
   iso: string | null | undefined,
-  { years, months }: Window,
-  monthOnly = false,
+  { years, months, day }: Window,
+  yearless = false,
 ): boolean =>
   !!iso &&
-  (monthOnly || years.size === 0 || years.has(iso.slice(0, 4))) &&
-  (months.size === 0 || months.has(iso.slice(5, 7)));
+  (yearless || years.size === 0 || years.has(iso.slice(0, 4))) &&
+  (months.size === 0 || months.has(iso.slice(5, 7))) &&
+  (day === '' || day === iso.slice(8, 10));
 
 /** Does this contractor fall in the window? An empty window matches everyone. */
 export const matchesWindow = (
@@ -284,7 +287,7 @@ export const matchesWindow = (
   win: Window,
   ctx: ReportCtx,
 ): boolean => {
-  if (win.years.size === 0 && win.months.size === 0) return true;
+  if (win.years.size === 0 && win.months.size === 0 && win.day === '') return true;
   if (match === 'pay') return ctx.pay.has(w.workerId);
   if (match === 'ended') return inWindow(ctx.extras[w.workerId]?.endedOn, win);
   if (match === 'birthday') return inWindow(w.dateOfBirth, win, true);
@@ -476,6 +479,19 @@ export const SUGGESTED_REPORTS: readonly SuggestedReport[] = [
     statuses: ['active', 'inactive'],
   },
 ];
+
+/** A report an admin named and saved: the builder's state bar the contractor pick. */
+export const SavedReportSchema = z.object({
+  name: z.string().trim().min(1, 'Give the report a name.').max(60),
+  fields: z.array(z.string().max(40)).min(1, 'Tick at least one detail.').max(100),
+  statuses: z.array(z.enum(['active', 'inactive', 'ended'])),
+  match: z.enum(['hire', 'anniversary', 'birthday', 'ended', 'pay']),
+  sort: z.enum(['name', 'hire']),
+  years: z.array(z.string().regex(/^\d{4}$/)).max(50),
+  months: z.array(z.string().regex(/^(0[1-9]|1[0-2])$/)).max(12),
+  day: z.string().regex(/^(|0[1-9]|[12]\d|3[01])$/),
+});
+export type SavedReport = z.infer<typeof SavedReportSchema>;
 
 // ---------------------------------------------------------------------------
 // Rows

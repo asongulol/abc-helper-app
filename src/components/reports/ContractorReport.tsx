@@ -3,14 +3,14 @@
 /**
  * Reports block 6 — Report builder. Four steps, top to bottom:
  *   1. Start from a suggested report (or one saved earlier)
- *   2. Who and when — status, contractors, a year/month window
+ *   2. Who and when — status, contractors, a year/month/day window
  *   3. Details to include — grouped checkboxes over the whole profile
  *   4. Preview, then name + save it, view it as a PDF, or download CSV
  * The catalog, suggested reports and window logic live in
  * src/lib/reports/contractor-report.ts; this file is state and markup.
  */
 
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState, useTransition } from 'react';
 import { ContractorPicker, Modal } from '@/components/ui';
 import type { RosterWorker } from '@/db/queries/workers';
 import { fullName } from '@/lib/names';
@@ -25,10 +25,12 @@ import {
   matchesWindow,
   payTotals,
   REPORT_FIELDS,
+  type SavedReport,
   SUGGESTED_REPORTS,
   type SuggestedReport,
 } from '@/lib/reports/contractor-report';
 import { downloadCsv } from '@/lib/reports/csv';
+import { deleteSavedReport, saveReport } from '@/server/actions/reports';
 import type { SummaryWorkerRow } from '@/server/actions/reports-detail';
 
 const STATUSES = ['active', 'inactive', 'ended'] as const;
@@ -56,22 +58,6 @@ const BOX = {
   margin: 0,
 } as const;
 
-/** A report the admin named and saved — the builder's whole state bar the contractor pick. */
-type SavedReport = {
-  name: string;
-  fields: string[];
-  statuses: string[];
-  match: Match;
-  sort: 'name' | 'hire';
-  years: string[];
-  months: string[];
-};
-
-// ponytail: saved reports live in this browser (localStorage), so they do not
-// follow the admin to another device or reach other admins. Move to a table
-// (company_id, name, config jsonb) when they need to be shared.
-const STORE = 'abc.reportBuilder.saved.v1';
-
 const flip = (set: Set<string>, keys: string[], on: boolean): Set<string> => {
   const n = new Set(set);
   for (const k of keys) {
@@ -81,7 +67,11 @@ const flip = (set: Set<string>, keys: string[], on: boolean): Set<string> => {
   return n;
 };
 
+const DAYS = Array.from({ length: 31 }, (_, i) => String(i + 1).padStart(2, '0'));
+
 interface Props {
+  companyId: string;
+  savedReports: SavedReport[];
   roster: RosterWorker[];
   rates: RateRow[];
   extras: Record<string, ContractorExtras>;
@@ -89,7 +79,15 @@ interface Props {
   today: string;
 }
 
-export const ContractorReport = ({ roster, rates, extras, summary, today }: Props) => {
+export const ContractorReport = ({
+  companyId,
+  savedReports,
+  roster,
+  rates,
+  extras,
+  summary,
+  today,
+}: Props) => {
   const [name, setName] = useState(OVERVIEW.name);
   const [picked, setPicked] = useState<Set<string>>(() => new Set(OVERVIEW.fields));
   const [statuses, setStatuses] = useState<Set<string>>(() => new Set(['active']));
@@ -98,27 +96,20 @@ export const ContractorReport = ({ roster, rates, extras, summary, today }: Prop
   const [match, setMatch] = useState<Match>('hire');
   const [years, setYears] = useState<Set<string>>(() => new Set());
   const [months, setMonths] = useState<Set<string>>(() => new Set());
-  const [saved, setSaved] = useState<SavedReport[]>([]);
+  const [day, setDay] = useState('');
+  const [saved, setSaved] = useState(savedReports);
+  const [saveError, setSaveError] = useState('');
+  const [saving, startSave] = useTransition();
   const [pdfOpen, setPdfOpen] = useState(false);
   const frame = useRef<HTMLIFrameElement>(null);
 
-  // Saved reports load after mount — localStorage does not exist on the server.
-  useEffect(() => {
-    try {
-      const raw = JSON.parse(localStorage.getItem(STORE) ?? '[]');
-      if (Array.isArray(raw)) setSaved(raw.filter((r) => r?.name && Array.isArray(r.fields)));
-    } catch {
-      // Unreadable store: start with none.
-    }
-  }, []);
-  const persist = (next: SavedReport[]) => {
-    setSaved(next);
-    try {
-      localStorage.setItem(STORE, JSON.stringify(next));
-    } catch {
-      // Storage blocked or full: the report still works for this visit.
-    }
-  };
+  /** Run a save/delete action and take the company's saved reports as they now stand. */
+  const change = (run: () => ReturnType<typeof saveReport>) =>
+    startSave(async () => {
+      const res = await run();
+      setSaveError(res.ok ? '' : res.error);
+      if (res.ok) setSaved(res.data.saved);
+    });
 
   const applySuggested = (r: SuggestedReport) => {
     setName(r.name);
@@ -130,30 +121,29 @@ export const ContractorReport = ({ roster, rates, extras, summary, today }: Prop
   const applySaved = (r: SavedReport) => {
     setName(r.name);
     setPicked(new Set(r.fields));
-    setStatuses(new Set(r.statuses ?? ['active']));
-    setMatch(r.match ?? 'hire');
-    setSortBy(r.sort ?? 'name');
-    setYears(new Set(r.years ?? []));
-    setMonths(new Set(r.months ?? []));
+    setStatuses(new Set(r.statuses));
+    setMatch(r.match);
+    setSortBy(r.sort);
+    setYears(new Set(r.years));
+    setMonths(new Set(r.months));
+    setDay(r.day);
   };
   const title = name.trim() || 'Contractor report';
   const save = () =>
-    persist(
-      [
-        ...saved.filter((r) => r.name !== title),
-        {
-          name: title,
-          fields: [...picked],
-          statuses: [...statuses],
-          match,
-          sort: sortBy,
-          years: [...years],
-          months: [...months],
-        },
-      ].sort((a, b) => a.name.localeCompare(b.name)),
+    change(() =>
+      saveReport(companyId, {
+        name: title,
+        fields: [...picked],
+        statuses: [...statuses],
+        match,
+        sort: sortBy,
+        years: [...years],
+        months: [...months],
+        day,
+      }),
     );
 
-  const win = { years, months };
+  const win = { years, months, day };
   const ctx = { rates, today, extras, pay: payTotals(summary, win) };
 
   const inStatus = roster.filter((w) => statuses.has(w.linkStatus));
@@ -186,12 +176,13 @@ export const ContractorReport = ({ roster, rates, extras, summary, today }: Prop
 
   const table = contractorReportRows(workers, picked, ctx);
   const windowText =
-    years.size || months.size
+    years.size || months.size || day
       ? `${MATCH_LABELS[match]} ${[
           [...years].sort().join(', '),
           MONTHS.filter((m) => months.has(m.n))
             .map((m) => m.label)
             .join(', '),
+          day && `day ${Number(day)}`,
         ]
           .filter(Boolean)
           .join(' · ')}`
@@ -236,7 +227,7 @@ export const ContractorReport = ({ roster, rates, extras, summary, today }: Prop
         ))}
         <fieldset style={BOX}>
           <legend style={{ fontSize: 11, color: 'var(--muted)', padding: '0 4px' }}>
-            Saved in this browser
+            Saved reports
           </legend>
           {saved.length === 0 ? (
             <span className="muted" style={{ fontSize: 12 }}>
@@ -261,7 +252,7 @@ export const ContractorReport = ({ roster, rates, extras, summary, today }: Prop
                     title="Delete"
                     onClick={() => {
                       if (window.confirm(`Delete the saved report “${r.name}”?`))
-                        persist(saved.filter((x) => x.name !== r.name));
+                        change(() => deleteSavedReport(companyId, r.name));
                     }}
                   >
                     ×
@@ -377,10 +368,23 @@ export const ContractorReport = ({ roster, rates, extras, summary, today }: Prop
             ))}
           </div>
         </div>
+        <div>
+          <label htmlFor="rpt-build-day" style={CAPTION}>
+            Day
+          </label>
+          <select id="rpt-build-day" value={day} onChange={(e) => setDay(e.target.value)}>
+            <option value="">Any</option>
+            {DAYS.map((d) => (
+              <option key={d} value={d}>
+                {Number(d)}
+              </option>
+            ))}
+          </select>
+        </div>
       </div>
       <p className="sub" style={{ marginTop: 6 }}>
-        The year and month pick which contractors appear, and are also the window for the pay totals
-        columns. Birthdays and anniversaries use the month only.
+        The year, month and day pick which contractors appear, and are also the window for the pay
+        totals columns. Birthdays and anniversaries ignore the year, so a month and day finds them.
       </p>
 
       <h3 style={STEP}>3 · Details to include ({picked.size})</h3>
@@ -431,7 +435,12 @@ export const ContractorReport = ({ roster, rates, extras, summary, today }: Prop
             style={{ minWidth: 220 }}
           />
         </div>
-        <button type="button" className="btn sm" disabled={picked.size === 0} onClick={save}>
+        <button
+          type="button"
+          className="btn sm"
+          disabled={picked.size === 0 || saving}
+          onClick={save}
+        >
           {saved.some((r) => r.name === title) ? 'Update saved report' : 'Save report'}
         </button>
         <button
@@ -455,8 +464,14 @@ export const ContractorReport = ({ roster, rates, extras, summary, today }: Prop
         </span>
       </div>
 
+      {saveError && (
+        <p className="sub" role="alert" style={{ color: 'var(--bad)' }}>
+          {saveError}
+        </p>
+      )}
+
       {workers.length === 0 ? (
-        <div className="empty">No contractors match this status, selection and year/month.</div>
+        <div className="empty">No contractors match this status, selection and date filter.</div>
       ) : picked.size === 0 ? (
         <div className="empty">Tick at least one detail in step 3.</div>
       ) : (

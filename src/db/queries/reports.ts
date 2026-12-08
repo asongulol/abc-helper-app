@@ -5,7 +5,11 @@
 import 'server-only';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Database } from '@/db/types';
-import type { ContractorExtras } from '@/lib/reports/contractor-report';
+import {
+  type ContractorExtras,
+  type SavedReport,
+  SavedReportSchema,
+} from '@/lib/reports/contractor-report';
 import { readRecipients } from '@/lib/wise/recipients';
 import { selectAll } from './paging';
 import { fetchWorkerClientsMap } from './workers';
@@ -382,4 +386,24 @@ export const fetchContractorExtras = async (
     } satisfies ContractorExtras);
   }
   return out;
+};
+
+/**
+ * The company's saved report-builder definitions, by name.
+ *
+ * Returns none on a read error instead of throwing: the code can deploy before
+ * migration 54 creates the table, and the Reports page must still render. Rows
+ * whose config no longer parses (a detail was renamed) are skipped.
+ */
+export const fetchSavedReports = async (db: Db, companyId: string): Promise<SavedReport[]> => {
+  const { data, error } = await db
+    .from('saved_reports')
+    .select('name, config')
+    .eq('company_id', companyId)
+    .order('name');
+  if (error) return [];
+  return (data ?? []).flatMap((r) => {
+    const parsed = SavedReportSchema.safeParse({ ...(r.config as object), name: r.name });
+    return parsed.success ? [parsed.data] : [];
+  });
 };

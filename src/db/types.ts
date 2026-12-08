@@ -1469,6 +1469,33 @@ export type Database = {
           },
         ]
       }
+      saved_reports: {
+        Row: {
+          company_id: string
+          config: Json
+          id: string
+          name: string
+          updated_at: string
+          updated_by: string | null
+        }
+        Insert: {
+          company_id: string
+          config: Json
+          id?: string
+          name: string
+          updated_at?: string
+          updated_by?: string | null
+        }
+        Update: {
+          company_id?: string
+          config?: Json
+          id?: string
+          name?: string
+          updated_at?: string
+          updated_by?: string | null
+        }
+        Relationships: []
+      }
       service_sessions: {
         Row: {
           approval: Database["public"]["Enums"]["approval_status"]
