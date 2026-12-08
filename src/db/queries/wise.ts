@@ -13,6 +13,7 @@
 import 'server-only';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Database, Json } from '@/db/types';
+import { readRecipients } from '@/lib/wise/recipients';
 import type { WiseDates } from '@/lib/wise/types';
 import { selectAll } from './paging';
 
@@ -465,4 +466,70 @@ export const setWiseTransferId = async (
   if (fxRate !== undefined) update.fx_rate = fxRate;
   const { error } = await db.from('payments').update(update).eq('id', paymentId);
   if (error) throw new Error(`setWiseTransferId(${paymentId}): ${error.message}`);
+};
+
+// ─── unclaimed-transfer import ─────────────────────────────────────────────────
+
+/**
+ * Every Wise recipient id saved on a contractor of this company → whose it is.
+ * A transfer to any other account (rent, a vendor, a recipient nobody saved)
+ * is not this app's to import.
+ */
+export const fetchTrackedRecipients = async (
+  db: Db,
+  companyId: string,
+): Promise<Map<string, { workerId: string; name: string }>> => {
+  const { data, error } = await db
+    .from('worker_companies')
+    .select(
+      'worker_id, workers(first_name, last_name, wise_recipient_id, wise_recipient_uuid, wise_recipients)',
+    )
+    .eq('company_id', companyId);
+  if (error) throw new Error(`fetchTrackedRecipients: ${error.message}`);
+  const out = new Map<string, { workerId: string; name: string }>();
+  for (const l of data ?? []) {
+    const w = l.workers;
+    if (!w) continue;
+    const name = [w.first_name, w.last_name].filter(Boolean).join(' ').trim() || l.worker_id;
+    for (const e of readRecipients(w))
+      if (e.id != null) out.set(String(e.id), { workerId: l.worker_id, name });
+  }
+  return out;
+};
+
+/** A payment row no transfer is linked to — what an unclaimed transfer may have paid. */
+export interface UnlinkedRow {
+  paymentId: string;
+  workerId: string;
+  netPhp: number;
+  periodStart: string;
+  periodEnd: string;
+}
+
+export const fetchUnlinkedRows = async (
+  db: Db,
+  companyId: string,
+  workerIds: string[],
+): Promise<UnlinkedRow[]> => {
+  if (workerIds.length === 0) return [];
+  const { data, error } = await db
+    .from('payments')
+    .select('id, worker_id, net_php, pay_periods(period_start, period_end)')
+    .eq('company_id', companyId)
+    .in('worker_id', workerIds)
+    .is('wise_transfer_id', null);
+  if (error) throw new Error(`fetchUnlinkedRows: ${error.message}`);
+  return (data ?? []).flatMap((r) =>
+    r.pay_periods
+      ? [
+          {
+            paymentId: r.id,
+            workerId: r.worker_id,
+            netPhp: Number(r.net_php ?? 0),
+            periodStart: r.pay_periods.period_start,
+            periodEnd: r.pay_periods.period_end,
+          },
+        ]
+      : [],
+  );
 };

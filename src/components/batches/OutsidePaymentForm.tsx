@@ -11,12 +11,19 @@
  * Health Allowance / PTO / Lunch / Other), each with its own amount and an
  * admin-side note; whatever is left undesignated stays as base pay. The
  * amount field remains the TOTAL remitted — it is what Wise matching keys on.
+ *
+ * `fromWise` turns it into the IMPORT form for a transfer "Check Wise" found:
+ * who, how much and when come from Wise (locked here, re-read server-side), the
+ * admin only says which period and what it was for, and the saved row is
+ * linked to the transfer straight away.
  */
 
 import { useId, useState } from 'react';
 import { useToast } from '@/components/ui/Toast';
 import { periodFor } from '@/lib/dates/periods';
 import { addOutsidePayment } from '@/server/actions/payroll';
+import { importWiseTransfer } from '@/server/actions/wise';
+import type { UnclaimedTransfer } from '@/server/wise/unclaimed';
 import { OUTSIDE_DESIGNATION_LABELS, type OutsideDesignationKind } from '@/types/schemas/payroll';
 
 export interface OutsideRosterEntry {
@@ -30,6 +37,9 @@ interface OutsidePaymentFormProps {
   roster: OutsideRosterEntry[];
   /** Called with the period id after a successful save (refresh + open it). */
   onSaved: (periodId: string) => void | Promise<void>;
+  /** A transfer picked from "Check Wise" — remount (key) when it changes. */
+  fromWise?: UnclaimedTransfer | null;
+  onCancelImport?: () => void;
 }
 
 const METHODS = ['wise', 'bpi', 'gcash', 'paymaya', 'paypal'] as const;
@@ -47,18 +57,37 @@ let nextUid = 0;
 
 const php = (n: number) => `₱${n.toLocaleString(undefined, { minimumFractionDigits: 2 })}`;
 
-export const OutsidePaymentForm = ({ companyId, roster, onSaved }: OutsidePaymentFormProps) => {
+export const OutsidePaymentForm = ({
+  companyId,
+  roster,
+  onSaved,
+  fromWise = null,
+  onCancelImport,
+}: OutsidePaymentFormProps) => {
   const id = useId();
   const { notify } = useToast();
 
-  const [workerId, setWorkerId] = useState('');
-  const [periodDate, setPeriodDate] = useState('');
-  const [paidOn, setPaidOn] = useState('');
-  const [amount, setAmount] = useState('');
+  const [workerId, setWorkerId] = useState(fromWise?.workerId ?? '');
+  const [periodDate, setPeriodDate] = useState(fromWise?.paidOn ?? '');
+  const [paidOn, setPaidOn] = useState(fromWise?.paidOn ?? '');
+  const [amount, setAmount] = useState(fromWise ? String(fromWise.amountPhp) : '');
   const [method, setMethod] = useState<(typeof METHODS)[number]>('wise');
-  const [transferRef, setTransferRef] = useState('');
+  const [transferRef, setTransferRef] = useState(fromWise ? `Wise #${fromWise.transferId}` : '');
   const [reference, setReference] = useState('');
-  const [lines, setLines] = useState<DesignationLine[]>([]);
+  // The reference said what it was for ("13th month pay advance") — start there.
+  const [lines, setLines] = useState<DesignationLine[]>(() =>
+    fromWise?.suggestedKind
+      ? [
+          {
+            uid: ++nextUid,
+            kind: fromWise.suggestedKind,
+            label: '',
+            amount: String(fromWise.amountPhp),
+            note: '',
+          },
+        ]
+      : [],
+  );
   const [busy, setBusy] = useState(false);
 
   const period = /^\d{4}-\d{2}-\d{2}$/.test(periodDate) ? periodFor(periodDate) : null;
@@ -96,31 +125,39 @@ export const OutsidePaymentForm = ({ companyId, roster, onSaved }: OutsidePaymen
     }
     setBusy(true);
     try {
-      const res = await addOutsidePayment({
-        companyId,
-        periodStart: period.start,
-        periodEnd: period.end,
-        workerId,
-        amountPhp: Number(amount),
-        paidOn,
-        payoutMethod: method,
-        transferRef: transferRef.trim() || undefined,
-        designations: lines.map((l) => ({
-          kind: l.kind,
-          label: l.label.trim() || undefined,
-          amountPhp: Number(l.amount),
-          note: l.note.trim() || undefined,
-        })),
-        reference: reference.trim() || undefined,
-      });
+      const designations = lines.map((l) => ({
+        kind: l.kind,
+        label: l.label.trim() || undefined,
+        amountPhp: Number(l.amount),
+        note: l.note.trim() || undefined,
+      }));
+      const key = { companyId, periodStart: period.start, periodEnd: period.end, workerId };
+      const res = fromWise
+        ? await importWiseTransfer({
+            ...key,
+            transferId: fromWise.transferId,
+            designations,
+            reference: reference.trim() || undefined,
+          })
+        : await addOutsidePayment({
+            ...key,
+            amountPhp: Number(amount),
+            paidOn,
+            payoutMethod: method,
+            transferRef: transferRef.trim() || undefined,
+            designations,
+            reference: reference.trim() || undefined,
+          });
       if (!res.ok) {
         notify(res.error, { type: 'error' });
         return;
       }
       notify(
-        method === 'wise'
-          ? 'Outside payment recorded — open the period and run Match missing transfers to link the Wise transfer.'
-          : 'Outside payment recorded.',
+        fromWise
+          ? `Imported Wise transfer #${fromWise.transferId} and linked it.`
+          : method === 'wise'
+            ? 'Outside payment recorded — open the period and run Match missing transfers to link the Wise transfer.'
+            : 'Outside payment recorded.',
         { type: 'success' },
       );
       setAmount('');
@@ -134,8 +171,38 @@ export const OutsidePaymentForm = ({ companyId, roster, onSaved }: OutsidePaymen
   };
 
   return (
-    <div className="card">
-      <h2>Record an outside payment</h2>
+    <div className="card" id="outside-payment-card">
+      <h2>
+        {fromWise ? `Import Wise transfer #${fromWise.transferId}` : 'Record an outside payment'}
+      </h2>
+      {fromWise && (
+        <div className="banner" style={{ fontSize: 12, marginBottom: 8 }}>
+          <span>
+            Contractor, amount and paid date come from Wise
+            {fromWise.reference ? (
+              <>
+                {' '}
+                — reference <b>“{fromWise.reference}”</b>
+              </>
+            ) : null}
+            . Say which period it belongs to and what it was for.
+            {fromWise.likelyRow && (
+              <>
+                {' '}
+                <b>
+                  Same amount as their unlinked {fromWise.likelyRow.periodStart} →{' '}
+                  {fromWise.likelyRow.periodEnd} row
+                </b>{' '}
+                — if this transfer paid that row, open the period above and link it there instead;
+                importing it too records the money twice.
+              </>
+            )}
+          </span>
+          <button type="button" className="btn ghost sm" onClick={onCancelImport}>
+            Cancel import
+          </button>
+        </div>
+      )}
       <p className="sub">
         A remittance made <b>without the app</b> (bank transfer by hand, or a Wise transfer sent
         from the Wise site). Recorded as already paid on the period it covers; a <b>Wise</b> payment
@@ -148,7 +215,12 @@ export const OutsidePaymentForm = ({ companyId, roster, onSaved }: OutsidePaymen
       <div className="row" style={{ alignItems: 'flex-end', flexWrap: 'wrap' }}>
         <div className="field">
           <label htmlFor={`${id}-worker`}>Contractor</label>
-          <select id={`${id}-worker`} value={workerId} onChange={(e) => pickWorker(e.target.value)}>
+          <select
+            id={`${id}-worker`}
+            value={workerId}
+            disabled={!!fromWise}
+            onChange={(e) => pickWorker(e.target.value)}
+          >
             <option value="">Select…</option>
             {roster.map((r) => (
               <option key={r.workerId} value={r.workerId}>
@@ -172,6 +244,7 @@ export const OutsidePaymentForm = ({ companyId, roster, onSaved }: OutsidePaymen
             id={`${id}-paid`}
             type="date"
             value={paidOn}
+            disabled={!!fromWise}
             onChange={(e) => setPaidOn(e.target.value)}
           />
         </div>
@@ -184,6 +257,7 @@ export const OutsidePaymentForm = ({ companyId, roster, onSaved }: OutsidePaymen
             step="0.01"
             placeholder="e.g. 12500"
             value={amount}
+            disabled={!!fromWise}
             onChange={(e) => setAmount(e.target.value)}
           />
         </div>
@@ -192,6 +266,7 @@ export const OutsidePaymentForm = ({ companyId, roster, onSaved }: OutsidePaymen
           <select
             id={`${id}-method`}
             value={method}
+            disabled={!!fromWise}
             onChange={(e) => setMethod(e.target.value as (typeof METHODS)[number])}
           >
             {METHODS.map((m) => (
@@ -208,6 +283,7 @@ export const OutsidePaymentForm = ({ companyId, roster, onSaved }: OutsidePaymen
             type="text"
             placeholder="e.g. Wise #987654321 / BPI 000123"
             value={transferRef}
+            disabled={!!fromWise}
             onChange={(e) => setTransferRef(e.target.value)}
           />
         </div>
@@ -222,7 +298,7 @@ export const OutsidePaymentForm = ({ companyId, roster, onSaved }: OutsidePaymen
           />
         </div>
         <button type="button" className="btn" disabled={busy} onClick={submit}>
-          {busy ? 'Recording…' : 'Record payment'}
+          {busy ? 'Recording…' : fromWise ? 'Import and link' : 'Record payment'}
         </button>
       </div>
 
