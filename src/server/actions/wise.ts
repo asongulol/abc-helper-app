@@ -41,6 +41,7 @@ import type { WiseRecipientEntry } from '@/lib/wise/recipients';
 import type { OrphanCandidate, UnlinkedPayment } from '@/lib/wise/types';
 import { logEvent } from '@/server/audit';
 import { requireAdmin, requireOwner } from '@/server/auth/admin';
+import { realDeps } from '@/server/payroll';
 import type { AttributionRecord, AttributionTarget } from '@/server/wise/attribution';
 import {
   type AttributionPayment,
@@ -66,6 +67,12 @@ import {
   type UnlinkTransferResult,
 } from '@/server/wise/service';
 import {
+  importUnclaimedTransfer,
+  serviceUnclaimedTransfers,
+  type UnclaimedTransfer,
+} from '@/server/wise/unclaimed';
+import { ImportWiseTransferSchema } from '@/types/schemas/payroll';
+import {
   WiseAttributeSchema,
   type WiseBatchItem,
   WiseBatchSchema,
@@ -76,6 +83,7 @@ import {
   WiseLinkTransferSchema,
   WiseMatchSchema,
   WiseStatusSchema,
+  WiseUnclaimedSchema,
   WiseUndoAttributionSchema,
   WiseUnlinkTransferSchema,
 } from '@/types/schemas/wise';
@@ -955,6 +963,54 @@ export async function wiseFindTransfersByRecipient(
 
     const result = await serviceFindTransfersByRecipient(parsed.data.recipientId);
     return ok(result.matches);
+  } catch (e) {
+    return fail(e);
+  }
+}
+
+/**
+ * Admin: paid Wise transfers to this company's saved recipients that no payment
+ * row holds — money sent from the Wise site the app never heard about.
+ * Read-only; importing one is `importWiseTransfer` (actions/payroll.ts).
+ */
+export async function wiseUnclaimedTransfers(
+  args: unknown,
+): Promise<WiseActionResult<UnclaimedTransfer[]>> {
+  try {
+    const admin = await requireAdmin();
+    const parsed = WiseUnclaimedSchema.safeParse(args);
+    if (!parsed.success) return fail(parsed.error.issues[0]?.message ?? 'Invalid input');
+    const { companyId, from } = parsed.data;
+    if (!admin.isOwner && !admin.companyIds.includes(companyId))
+      return fail('No access to this company.');
+    return ok(
+      await serviceUnclaimedTransfers(createServiceClient(), companyId, {
+        fromIso: from ? `${from}T00:00:00.000Z` : undefined,
+      }),
+    );
+  } catch (e) {
+    return fail(e);
+  }
+}
+
+/**
+ * Admin: import one of those transfers — recorded as an outside payment and
+ * linked to the transfer in one step. The browser sends only the intent
+ * (period, what it was for); amount, date and status are re-read from Wise.
+ */
+export async function importWiseTransfer(
+  args: unknown,
+): Promise<WiseActionResult<{ paymentId: string; periodId: string; amountPhp: number }>> {
+  try {
+    const admin = await requireAdmin();
+    const parsed = ImportWiseTransferSchema.safeParse(args);
+    if (!parsed.success) return fail(parsed.error.issues[0]?.message ?? 'Invalid input');
+    if (!admin.isOwner && !admin.companyIds.includes(parsed.data.companyId))
+      return fail('No access to this company.');
+    const data = await importUnclaimedTransfer(parsed.data, await realDeps());
+    // A period was created or changed state — same cache drop as the payroll actions.
+    revalidatePath('/', 'layout');
+    return ok(data);
   } catch (e) {
     return fail(e);
   }

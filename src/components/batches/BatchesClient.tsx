@@ -16,6 +16,7 @@ import {
   OutsidePaymentForm,
   type OutsideRosterEntry,
 } from '@/components/batches/OutsidePaymentForm';
+import { WiseUnclaimedCard } from '@/components/batches/WiseUnclaimedCard';
 import { Badge } from '@/components/ui/Badge';
 import { ConfirmDangerModal } from '@/components/ui/ConfirmDangerModal';
 import { EmptyState } from '@/components/ui/EmptyState';
@@ -23,7 +24,6 @@ import { Spinner } from '@/components/ui/Spinner';
 import { useToast } from '@/components/ui/Toast';
 import type { PeriodSummaryRow } from '@/db/queries/payroll';
 import { matchSummary } from '@/lib/wise/match-summary';
-
 import {
   getReconcileOverview,
   type ReconcileOverview,
@@ -40,6 +40,7 @@ import {
   wiseUndoAttribution,
   wiseUnlinkTransfer,
 } from '@/server/actions/wise';
+import type { UnclaimedTransfer } from '@/server/wise/unclaimed';
 
 interface BatchesClientProps {
   companyId: string;
@@ -67,6 +68,9 @@ export const BatchesClient = ({ companyId, periods, clients, roster }: BatchesCl
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  /** The "Check Wise" transfer being imported through the outside-payment form. */
+  const [importing, setImporting] = useState<UnclaimedTransfer | null>(null);
+  const [importedIds, setImportedIds] = useState<string[]>([]);
   /** Overview table: collapsed to the last 5 periods unless expanded… */
   const [showAllPeriods, setShowAllPeriods] = useState(false);
   /** …or narrowed to an explicit multi-selection of period ids. */
@@ -899,10 +903,31 @@ export const BatchesClient = ({ companyId, periods, clients, roster }: BatchesCl
         </div>
       </div>
 
+      <WiseUnclaimedCard
+        companyId={companyId}
+        hidden={importedIds}
+        onImport={(t) => {
+          setImporting(t);
+          // The form remounts on the new key — scroll once it has.
+          setTimeout(() =>
+            document
+              .getElementById('outside-payment-card')
+              ?.scrollIntoView({ behavior: 'smooth', block: 'start' }),
+          );
+        }}
+      />
+
       <OutsidePaymentForm
+        key={importing?.transferId ?? 'manual'}
         companyId={companyId}
         roster={roster}
+        fromWise={importing}
+        onCancelImport={() => setImporting(null)}
         onSaved={async (pid) => {
+          if (importing) {
+            setImportedIds((ids) => [...ids, importing.transferId]);
+            setImporting(null);
+          }
           await load();
           await openPeriod(pid);
           document

@@ -79,3 +79,24 @@ export const referenceMatchesPeriod = (
 
   return dates.some((d) => d === end || (d >= lo && d <= hi));
 };
+
+/** What an outside payment can be designated as (mirrors OutsideDesignationKind). */
+type DesignationGuess = 'thirteenth_month' | 'health_allowance' | 'lunch' | 'pto' | 'backpay';
+
+/**
+ * What a reference says the money was FOR, when it says so: "13th month pay
+ * advance", "Health Allowance 2024", "Lunch", "PTO". A pre-fill for the import
+ * form only — the admin confirms or changes it. `null` = it reads like plain
+ * payroll, or like nothing at all.
+ */
+export const referenceDesignation = (
+  reference: string | null | undefined,
+): DesignationGuess | null => {
+  const r = reference ?? '';
+  if (/13th|thirteenth/i.test(r)) return 'thirteenth_month';
+  if (/health\s*allowance|\bHA\b/i.test(r)) return 'health_allowance';
+  if (/lunch/i.test(r)) return 'lunch';
+  if (/\bPTO\b/i.test(r)) return 'pto';
+  if (/back\s*pay/i.test(r)) return 'backpay';
+  return null;
+};
