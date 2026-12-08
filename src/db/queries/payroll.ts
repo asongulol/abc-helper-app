@@ -955,6 +955,43 @@ export const fetchThirteenthAccrualPeriods = async (
     .map((p) => `${p.period_start} → ${p.period_end}`);
 };
 
+/**
+ * 13th month already on payment rows of this calendar year's OTHER batches, per
+ * worker, in centavos (drafts included — an open 13th run is the intent to
+ * pay). What the regular run's 13th tick is capped against.
+ */
+export const fetchThirteenthPaidElsewhere = async (
+  db: Db,
+  companyId: string,
+  year: string,
+  excludePeriodId: string,
+): Promise<Map<string, Centavos>> => {
+  const periods = await db
+    .from('pay_periods')
+    .select('id')
+    .eq('company_id', companyId)
+    .gte('period_start', `${year}-01-01`)
+    .lte('period_start', `${year}-12-31`)
+    .neq('id', excludePeriodId);
+  if (periods.error) throw new Error(`13th-month periods: ${periods.error.message}`);
+  const ids = (periods.data ?? []).map((p) => p.id);
+  const out = new Map<string, Centavos>();
+  if (ids.length === 0) return out;
+  const { data, error } = await db
+    .from('payments')
+    .select('worker_id, thirteenth_month_php')
+    .eq('company_id', companyId)
+    .in('pay_period_id', ids)
+    .gte('thirteenth_month_php', 0.01);
+  if (error) throw new Error(`13th-month paid: ${error.message}`);
+  for (const p of data ?? [])
+    out.set(
+      p.worker_id,
+      centavos((out.get(p.worker_id) ?? 0) + majorToMinor(Number(p.thirteenth_month_php ?? 0))),
+    );
+  return out;
+};
+
 /** Every period's state keyed by `start|end` — maps session dates onto
  *  locked/paid runs for the approve-flow warning. */
 export const fetchPeriodStatesByWindow = async (

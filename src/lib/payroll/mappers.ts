@@ -10,8 +10,15 @@
  * inside the engine is integer centavos. Conversions happen ONLY here.
  */
 
-import { addMinor, type Centavos, majorToMinor, mulRatioMinor, zeroCentavos } from '@/lib/money';
-import { healthAllowance } from '@/lib/pay/allowances';
+import {
+  addMinor,
+  type Centavos,
+  centavos,
+  majorToMinor,
+  mulRatioMinor,
+  zeroCentavos,
+} from '@/lib/money';
+import { healthAllowance, thirteenthYearFull } from '@/lib/pay/allowances';
 import type { BenefitAmounts } from '@/lib/pay/benefit-runs';
 import {
   type ContractorRowResult,
@@ -240,6 +247,14 @@ export type BuildStatementsArgs = {
   /** Benefit-run ledger lines per worker (bonus / thirteenth / ha) — added to
    *  the matching component, never to off-cycle earnings or gross. */
   benefitsByWorker?: ReadonlyMap<string, BenefitAmounts>;
+  /**
+   * 13th month already on OTHER batches' payment rows this calendar year, per
+   * worker (drafts included). Supplied whenever the 13th tick is on, so the
+   * accrual can be held to what the year still owes — a contractor whose 13th
+   * was advanced and imported gets ₱0 from the tick, not a second payment.
+   * Omitted = the accrual is uncapped.
+   */
+  thirteenthPaidElsewhere?: ReadonlyMap<string, Centavos>;
 };
 
 /**
@@ -319,6 +334,14 @@ export const buildStatements = (args: BuildStatementsArgs): StatementRow[] => {
     // nothing dates, actually needs the history.
     const inactive = isInactiveWorker(w.status, link.linkStatus);
     const benefits = args.benefitsByWorker?.get(workerId);
+    const rate = resolveRate(args.rates, workerId, args.periodStart, args.periodEnd);
+    // Year's full 13th, less what other batches paid, less this batch's own
+    // 13th lines (which `withBenefits` adds on top of the accrual below).
+    const thirteenthCap = args.thirteenthPaidElsewhere
+      ? thirteenthYearFull(rate, w.hireDate, args.periodStart.slice(0, 4)) -
+        (args.thirteenthPaidElsewhere.get(workerId) ?? 0) -
+        (benefits?.thirteenth ?? 0)
+      : undefined;
     const engine = calcContractorRow({
       workedSeconds,
       sessionUnits: args.sessionsByWorker?.get(workerId) ?? 0,
@@ -327,8 +350,9 @@ export const buildStatements = (args: BuildStatementsArgs): StatementRow[] => {
       payBasis: link.payBasis,
       periodStart: args.periodStart,
       periodEnd: args.periodEnd,
-      rate: resolveRate(args.rates, workerId, args.periodStart, args.periodEnd),
+      rate,
       ...(perUnitGrossOverride !== undefined ? { perUnitGrossOverride } : {}),
+      ...(thirteenthCap !== undefined ? { thirteenthCap: centavos(thirteenthCap) } : {}),
       hireDate: w.hireDate,
       healthAllowanceEligible: w.healthAllowanceEligible,
       healthAllowanceDate: w.healthAllowanceDate ?? null,

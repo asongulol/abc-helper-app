@@ -368,6 +368,35 @@ describe('stacking benefit lines onto another batch (one combined payout)', () =
     });
   });
 
+  it('the 13th tick pays only what the year still owes — ₱0 for someone already paid in full', async () => {
+    // Rate ₱10,000 → the year's 13th is ₱20,000; one Dec 1–15 tick accrues ₱9,555.56.
+    const { deps, tables } = mk(
+      seed({
+        workers: [worker('w-ana'), worker('w-ben'), worker('w-cai')],
+        worker_companies: [link('w-ana'), link('w-ben'), link('w-cai')],
+        rates: [rate('w-ana', 10000), rate('w-ben', 10000), rate('w-cai', 10000)],
+        pay_periods: [MAY, { ...DEC, include_13: true }],
+        payments: [
+          paidRow('w-ana', { thirteenth_month_php: 20000 }), // advanced in full
+          paidRow('w-cai', { thirteenth_month_php: 15000 }), // ₱5,000 still owed
+        ],
+      }),
+    );
+    // A bonus line is what puts each of them on the (timeless) test batch.
+    await addBenefitRunLines(
+      onDec('bonus', {
+        lines: ['w-ana', 'w-ben', 'w-cai'].map((workerId) => ({
+          workerId,
+          amountPhp: 1000,
+          reason: 'Year-end',
+        })),
+      }),
+      deps,
+    );
+    const t13 = (w: string) => decRow(tables, w)?.thirteenth_month_php;
+    expect([t13('w-ana'), t13('w-ben'), t13('w-cai')]).toEqual([0, 9555.56, 5000]);
+  });
+
   it('refuses a bonus line over a hand-typed bonus, and any line on a closed batch', async () => {
     const { deps, tables } = mk(
       seed({
