@@ -9,7 +9,7 @@
 
 import { isoToUtcMs } from '@/lib/dates/periods';
 import { type Centavos, centavos, zeroCentavos } from '@/lib/money';
-import { HA_ANNUAL, HA_ELIG_DAYS, thirteenthAccrual } from '@/lib/pay/allowances';
+import { HA_ANNUAL, HA_ELIG_DAYS, thirteenthYearFull } from '@/lib/pay/allowances';
 
 export const BENEFIT_BASES = ['bonus', 'thirteenth', 'ha'] as const;
 export type BenefitBasis = (typeof BENEFIT_BASES)[number];
@@ -48,8 +48,8 @@ export const thirteenthRunPrefill = (args: {
   paidThisYear: Centavos;
   paidEarly: boolean;
 }): { prefill: Centavos; full: Centavos } => {
-  const half = thirteenthAccrual(args.rate, args.hireDate, `${args.year}-12-31`);
-  const full = centavos(half * 2);
+  const full = thirteenthYearFull(args.rate, args.hireDate, args.year);
+  const half = centavos(full / 2);
   if (args.paidEarly) return { prefill: zeroCentavos(), full };
   const want = args.portion === 'full' ? full : half;
   const owed = Math.max(0, full - args.paidThisYear);

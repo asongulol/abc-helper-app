@@ -76,6 +76,17 @@ export const monthsWorkedInYear = (
  * = (mw/12) × monthly, and it's paid across two periods — so this equals HALF
  * the full annual amount. Returns 0 when the rate is null/zero.
  */
+/**
+ * The whole year's 13th at today's rate: two accruals through Dec 31 (prorated
+ * from a mid-year hire). The ceiling both the 13th run's pre-fill and the
+ * regular run's 13th tick are held to.
+ */
+export const thirteenthYearFull = (
+  rate: Centavos | null,
+  hireDate: string | null | undefined,
+  year: number | string,
+): Centavos => centavos(thirteenthAccrual(rate, hireDate, `${year}-12-31`) * 2);
+
 export const thirteenthAccrual = (
   rate: Centavos | null,
   hireDate: string | null | undefined,
