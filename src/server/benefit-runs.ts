@@ -47,6 +47,8 @@ export type BenefitRunCandidate = {
   prefillPhp: number;
   /** This benefit already on a payment row this calendar year (drafts included). */
   paidThisYearPhp: number;
+  /** 13th runs: the year was paid outside the app on this date (profile "paid early"). */
+  paidEarlyOn: string | null;
   /** Already on this run's open batch — remove that line to change it. */
   onRunPhp: number | null;
 };
@@ -169,6 +171,10 @@ export const quoteBenefitRun = async (
       warnings.push(`${name} has no rate on ${runDate} — set one to include them.`);
       continue;
     }
+    const paidEarlyOn =
+      runType === 'thirteenth' && w.thirteenthMonthPaidOn?.slice(0, 4) === year
+        ? w.thirteenthMonthPaidOn
+        : null;
     const prefill =
       runType === 'thirteenth'
         ? thirteenthRunPrefill({
@@ -177,7 +183,7 @@ export const quoteBenefitRun = async (
             year: Number(year),
             portion,
             paidThisYear: centavos(paidC),
-            paidEarly: w.thirteenthMonthPaidOn?.slice(0, 4) === year,
+            paidEarly: paidEarlyOn !== null,
           }).prefill
         : runType === 'ha'
           ? HA_RUN_PREFILL
@@ -188,6 +194,7 @@ export const quoteBenefitRun = async (
       ratePhp: centavosToPhp(rate),
       prefillPhp: centavosToPhp(prefill),
       paidThisYearPhp: centavosToPhp(centavos(paidC)),
+      paidEarlyOn,
       onRunPhp: onRunC === null ? null : centavosToPhp(centavos(onRunC)),
     });
   }

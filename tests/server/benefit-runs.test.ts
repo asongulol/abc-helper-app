@@ -132,6 +132,8 @@ describe('quoteBenefitRun', () => {
     );
     const half = await quoteBenefitRun(run('thirteenth'), deps);
     expect(prefills(half)).toEqual({ 'w-ana': 10000, 'w-ben': 0, 'w-cai': 0 });
+    // The row says WHY it is ₱0, so the list visibly caught the early payment.
+    expect(half.candidates.map((c) => c.paidEarlyOn)).toEqual([null, null, '2026-03-19']);
     expect(half.warnings).toEqual([
       `w-norate Test has no rate on ${TODAY} — set one to include them.`,
     ]);
