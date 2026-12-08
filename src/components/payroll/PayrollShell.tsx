@@ -58,6 +58,8 @@ const OffCycleModal = dynamic(() => import('./OffCycleModal').then((m) => m.OffC
 
 const PAYOUT_METHODS = ['wise', 'bpi', 'gcash', 'paymaya', 'paypal'] as const;
 const DEFAULT_FX = 58.0;
+/** Toolbar names for stacking a benefit onto the batch in view. */
+const STACK_LABEL = { bonus: 'Bonus', thirteenth: '13th month', ha: 'Health allowance' } as const;
 
 type EditableRow = {
   paymentId: string;
@@ -231,7 +233,8 @@ export const PayrollShell = ({
   // Modals
   const [miscRowId, setMiscRowId] = useState<string | null>(null);
   const [showOffCycle, setShowOffCycle] = useState(false);
-  const [benefitRun, setBenefitRun] = useState<BenefitBasis | null>(null);
+  /** The benefit picker: a run of its own, or (`stack`) lines on the batch in view. */
+  const [benefitRun, setBenefitRun] = useState<{ type: BenefitBasis; stack: boolean } | null>(null);
   const [confirmModal, setConfirmModal] = useState<{
     kind: 'recalculate' | 'deleteAll' | 'deleteRow' | 'unlock' | 'lock';
     message?: string;
@@ -917,7 +920,7 @@ export const PayrollShell = ({
                 type="button"
                 className="btn ghost sm"
                 disabled={busy}
-                onClick={() => setBenefitRun(t)}
+                onClick={() => setBenefitRun({ type: t, stack: false })}
                 title="Pick who goes on this run — it is paid as its own batch"
               >
                 + {OFF_CYCLE_LABEL[t]}
@@ -1261,16 +1264,23 @@ export const PayrollShell = ({
           )}
           {/* The sessions modal resolves its batch by window as a STANDARD one —
               on a benefit run it would open a stray sessions period that day. */}
-          {isOpen && benefitType && (
-            <button
-              type="button"
-              className="btn ghost sm"
-              disabled={busy}
-              onClick={() => setBenefitRun(benefitType)}
-            >
-              + Contractors
-            </button>
-          )}
+          {/* Stack a benefit onto the batch in view: one payment per contractor
+              for everything on it (owner, 2026-12-08). On a benefit run its own
+              type is simply "more contractors". */}
+          {isOpen &&
+            currentPeriod &&
+            (['bonus', 'thirteenth', 'ha'] as const).map((t) => (
+              <button
+                key={t}
+                type="button"
+                className="btn ghost sm"
+                disabled={busy}
+                onClick={() => setBenefitRun({ type: t, stack: true })}
+                title="Add to THIS batch — paid in the same transfer as the rest of it"
+              >
+                {t === benefitType ? '+ Contractors' : `+ ${STACK_LABEL[t]}`}
+              </button>
+            ))}
           {isOpen && !benefitType && (
             <button
               type="button"
@@ -1758,7 +1768,17 @@ export const PayrollShell = ({
       {benefitRun && (
         <BenefitRunModal
           companyId={companyId}
-          runType={benefitRun}
+          runType={benefitRun.type}
+          target={
+            benefitRun.stack && currentPeriod
+              ? {
+                  periodId: currentPeriod.id,
+                  label: isOffCycle
+                    ? `${OFF_CYCLE_LABEL[runType]} ${fmtDate(periodStart)}`
+                    : `payroll ${fmtDate(periodStart)} – ${fmtDate(periodEnd)}`,
+                }
+              : null
+          }
           onClose={() => setBenefitRun(null)}
           onSaved={async (batchId) => {
             // A new `periods` array re-runs loadSaved, so the rows follow.

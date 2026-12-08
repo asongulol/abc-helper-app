@@ -34,6 +34,7 @@ import { fetchSessionsByIds } from '@/db/queries/sessions';
 import { nextPeriod, periodFor } from '@/lib/dates/periods';
 import { type Centavos, centavos, majorToMinor, mulRatioMinor } from '@/lib/money';
 import { backpayForPaid, prorationFor } from '@/lib/pay/backpay';
+import { isBenefitBasis } from '@/lib/pay/benefit-runs';
 import { salariedCatchUpAmount } from '@/lib/pay/catch-up';
 import { payModelFor } from '@/lib/pay/expected-hours';
 import { resolveRate } from '@/lib/pay/rates';
@@ -581,6 +582,7 @@ export const removeOffCycleEntry = async (
       periodEnd: period.periodEnd,
       workerId: item.workerId,
       offCycleOnly: period.kind === 'off_cycle',
+      ...(isBenefitBasis(item.basis) ? { dropStored: item.basis } : {}),
     },
     resolved,
   );

@@ -930,18 +930,28 @@ export const fetchThirteenthAccrualPeriods = async (
   year: number,
   excludePeriodId: string,
 ): Promise<string[]> => {
-  const { data, error } = await db
-    .from('pay_periods')
-    .select('id, period_start, period_end, include_13, run_type')
-    .eq('company_id', companyId)
-    .gte('period_start', `${year}-01-01`)
-    .lte('period_start', `${year}-12-31`)
-    .neq('id', excludePeriodId)
-    .order('period_start');
+  const [{ data, error }, lines] = await Promise.all([
+    db
+      .from('pay_periods')
+      .select('id, period_start, period_end, include_13, run_type')
+      .eq('company_id', companyId)
+      .gte('period_start', `${year}-01-01`)
+      .lte('period_start', `${year}-12-31`)
+      .neq('id', excludePeriodId)
+      .order('period_start'),
+    db
+      .from('off_cycle_pay_items')
+      .select('pay_period_id')
+      .eq('company_id', companyId)
+      .eq('basis', 'thirteenth'),
+  ]);
   if (error) throw new Error(`13th-month periods: ${error.message}`);
-  // A dedicated 13th RUN pays the 13th without the toggle — it counts too.
+  if (lines.error) throw new Error(`13th-month lines: ${lines.error.message}`);
+  // A 13th LINE pays the 13th without the toggle — on its own run or stacked
+  // onto any other batch — so it counts too.
+  const withLine = new Set((lines.data ?? []).map((l) => l.pay_period_id));
   return (data ?? [])
-    .filter((p) => p.include_13 || p.run_type === 'thirteenth')
+    .filter((p) => p.include_13 || p.run_type === 'thirteenth' || withLine.has(p.id))
     .map((p) => `${p.period_start} → ${p.period_end}`);
 };
 

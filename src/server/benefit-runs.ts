@@ -12,10 +12,19 @@
  *
  * To change a line: remove it (removeOffCycleEntry, reason required for
  * 13th / HA) and add it again.
+ *
+ * STACKING (owner, 2026-12-08): with `periodId` the lines go onto THAT open
+ * batch instead of the run type's own — the regular payroll, the sessions
+ * batch, or another benefit run — so one transfer carries everything. Nothing
+ * else changes: the engine adds a batch's benefit lines to whatever that row
+ * already pays (mappers.ts `withBenefits`), and the quote's "paid this year"
+ * already counts the batch's own row, so a 13th line on a run with the 13th
+ * tick on pre-fills only what the tick leaves owed.
  */
 
 import 'server-only';
 import {
+  fetchPaymentForWorker,
   fetchRates,
   fetchRoster,
   findOpenOffCycleBatch,
@@ -23,6 +32,7 @@ import {
   insertOffCycleItems,
   type NewOffCycleItem,
   officeToday,
+  requireOpenPeriod,
 } from '@/db/queries/payroll';
 import { centavos, majorToMinor } from '@/lib/money';
 import {
@@ -57,9 +67,11 @@ export type BenefitRunQuote = {
   companyId: string;
   runType: BenefitBasis;
   portion: ThirteenthPortion;
-  /** The open batch's date, or today when the first add will create it. */
+  /** The batch's last day, or today when the first add will create the run. */
   runDate: string;
   batchId: string | null;
+  /** Lines go onto an existing batch (`periodId`) rather than the run's own. */
+  stacked: boolean;
   candidates: BenefitRunCandidate[];
   /** Every line already on the open batch — including one whose contractor has
    *  since left the candidate list, so it can still be removed. */
@@ -79,6 +91,27 @@ type RunInput = {
   /** 13th runs only; default half (one regular-run tick). */
   portion?: ThirteenthPortion | undefined;
   today?: string | undefined;
+  /** Stack onto this open batch instead of the run type's own batch. */
+  periodId?: string | undefined;
+};
+
+type TargetBatch = {
+  id: string;
+  kind: 'regular' | 'off_cycle';
+  periodStart: string;
+  periodEnd: string;
+};
+
+/** The batch the lines are on or will go on; null = the run's own, not created yet. */
+const targetBatch = async (db: PayrollDeps['db'], input: RunInput): Promise<TargetBatch | null> => {
+  if (input.periodId)
+    return requireOpenPeriod(
+      db,
+      { periodId: input.periodId, companyId: input.companyId },
+      'unlock it to add a benefit',
+    );
+  const own = await findOpenOffCycleBatch(db, input.companyId, input.runType);
+  return own ? { ...own, kind: 'off_cycle' } : null;
 };
 
 const PAID_COLUMN = {
@@ -106,9 +139,12 @@ export const quoteBenefitRun = async (
   const { db } = deps ?? (await realDeps());
   const { companyId, runType } = input;
   const portion = input.portion ?? 'half';
-  const batch = await findOpenOffCycleBatch(db, companyId, runType);
-  const runDate = batch?.periodStart ?? input.today ?? officeToday();
-  const year = runDate.slice(0, 4);
+  const batch = await targetBatch(db, input);
+  // A regular batch spans a fortnight: eligibility is judged on its last day
+  // and the rate over its window, the way the engine does it.
+  const runDate = batch?.periodEnd ?? input.today ?? officeToday();
+  const runStart = batch?.periodStart ?? runDate;
+  const year = runStart.slice(0, 4);
 
   const [roster, rates, periods] = await Promise.all([
     fetchRoster(db, companyId),
@@ -166,7 +202,7 @@ export const quoteBenefitRun = async (
       if (paidElsewhere || w.healthAllowancePaidOn?.slice(0, 4) === year) continue;
     }
     const name = fullName(w) || r.workerId;
-    const rate = resolveRate(rates, r.workerId, runDate, runDate);
+    const rate = resolveRate(rates, r.workerId, runStart, runDate);
     if (rate === null) {
       warnings.push(`${name} has no rate on ${runDate} — set one to include them.`);
       continue;
@@ -215,6 +251,7 @@ export const quoteBenefitRun = async (
     portion,
     runDate,
     batchId: batch?.id ?? null,
+    stacked: !!input.periodId,
     candidates,
     lines,
     warnings,
@@ -272,7 +309,20 @@ export const addBenefitRunLines = async (
     return { c, amountPhp: l.amountPhp, reason };
   });
 
-  const batch = await findOrCreateOffCycleBatch(db, companyId, quote.runDate, runType);
+  const batch: TargetBatch = (await targetBatch(db, input)) ?? {
+    ...(await findOrCreateOffCycleBatch(db, companyId, quote.runDate, runType)),
+    kind: 'off_cycle',
+  };
+  // The engine never computes a bonus, so one already on the row was typed by
+  // hand — and the rebuild lets the ledger figure replace it, not add to it.
+  if (runType === 'bonus' && input.periodId)
+    for (const { c } of priced) {
+      const row = await fetchPaymentForWorker(db, batch.id, c.workerId);
+      if (row && row.bonusPhp > 0)
+        throw new Error(
+          `${c.name} already has a ₱${row.bonusPhp.toLocaleString()} bonus typed on this batch — clear it first, or change that amount instead.`,
+        );
+    }
   const rows: NewOffCycleItem[] = priced.map(({ c, amountPhp, reason }) => ({
     companyId,
     workerId: c.workerId,
@@ -302,7 +352,7 @@ export const addBenefitRunLines = async (
         periodStart: batch.periodStart,
         periodEnd: batch.periodEnd,
         workerId: c.workerId,
-        offCycleOnly: true,
+        offCycleOnly: batch.kind === 'off_cycle',
       },
       resolved,
     );
@@ -316,6 +366,7 @@ export const addBenefitRunLines = async (
     entity: batch.id,
     detail: {
       run_type: runType,
+      ...(input.periodId ? { stacked_on: `${batch.periodStart} → ${batch.periodEnd}` } : {}),
       ...(runType === 'thirteenth' ? { portion: quote.portion } : {}),
       total_php: totalPhp,
       lines: priced.map((p) => ({

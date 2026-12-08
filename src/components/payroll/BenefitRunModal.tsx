@@ -9,6 +9,10 @@
  * add, so everything here is a convenience: an amount that differs from the
  * pre-fill asks for a reason (a bonus pre-fills at ₱0, so it always does). To
  * change a line already on the run, remove it and add it again.
+ *
+ * With `target` the lines are STACKED onto that open batch — the regular
+ * payroll, the sessions batch or another benefit run — so the contractor gets
+ * one transfer for everything on it (owner, 2026-12-08).
  */
 
 import { useCallback, useEffect, useState } from 'react';
@@ -28,6 +32,8 @@ import type { BenefitRunQuote } from '@/server/benefit-runs';
 interface BenefitRunModalProps {
   companyId: string;
   runType: BenefitBasis;
+  /** Stack onto this open batch instead of the run type's own. */
+  target?: { periodId: string; label: string } | null;
   onClose: () => void;
   /** After an add or remove — `batchId` is the run's batch, to jump into. */
   onSaved: (batchId: string | null) => void;
@@ -44,13 +50,26 @@ export const benefitPickProblem = (prefillPhp: number, pick: Pick): string | nul
   return null;
 };
 
+const BENEFIT_NAME: Record<BenefitBasis, string> = {
+  bonus: 'Bonus',
+  thirteenth: '13th month',
+  ha: 'Health allowance',
+};
+
 const sectionStyle: React.CSSProperties = {
   borderTop: '1px solid var(--border)',
   paddingTop: 10,
   marginTop: 10,
 };
 
-export const BenefitRunModal = ({ companyId, runType, onClose, onSaved }: BenefitRunModalProps) => {
+export const BenefitRunModal = ({
+  companyId,
+  runType,
+  target = null,
+  onClose,
+  onSaved,
+}: BenefitRunModalProps) => {
+  const periodId = target?.periodId;
   const { notify } = useToast();
   const [portion, setPortion] = useState<ThirteenthPortion>('half');
   const [quote, setQuote] = useState<BenefitRunQuote | null>(null);
@@ -59,7 +78,7 @@ export const BenefitRunModal = ({ companyId, runType, onClose, onSaved }: Benefi
   const [error, setError] = useState('');
 
   const load = useCallback(async () => {
-    const res = await getBenefitRunQuote({ companyId, runType, portion });
+    const res = await getBenefitRunQuote({ companyId, runType, portion, periodId });
     if (!res.ok) {
       setError(res.error);
       return null;
@@ -81,7 +100,7 @@ export const BenefitRunModal = ({ companyId, runType, onClose, onSaved }: Benefi
       ),
     );
     return res.data;
-  }, [companyId, runType, portion]);
+  }, [companyId, runType, portion, periodId]);
 
   useEffect(() => {
     load();
@@ -109,6 +128,7 @@ export const BenefitRunModal = ({ companyId, runType, onClose, onSaved }: Benefi
         companyId,
         runType,
         portion,
+        periodId,
         lines: chosen.map((c) => ({
           workerId: c.workerId,
           amountPhp: Number(picks[c.workerId]?.amount),
@@ -144,7 +164,7 @@ export const BenefitRunModal = ({ companyId, runType, onClose, onSaved }: Benefi
         setError(res.error);
         return;
       }
-      notify(`${name} removed from the run.`, { type: 'success' });
+      notify(`${name} removed.`, { type: 'success' });
       const q = await load();
       onSaved(q?.batchId ?? null);
     } finally {
@@ -153,7 +173,11 @@ export const BenefitRunModal = ({ companyId, runType, onClose, onSaved }: Benefi
   };
 
   return (
-    <Modal title={OFF_CYCLE_LABEL[runType]} onClose={onClose} maxWidth={760}>
+    <Modal
+      title={target ? `${BENEFIT_NAME[runType]} → ${target.label}` : OFF_CYCLE_LABEL[runType]}
+      onClose={onClose}
+      maxWidth={760}
+    >
       {quote === null ? (
         error ? null : (
           <div style={{ textAlign: 'center', padding: 24 }}>
@@ -162,11 +186,18 @@ export const BenefitRunModal = ({ companyId, runType, onClose, onSaved }: Benefi
         )
       ) : (
         <>
-          <p className="muted" style={{ fontSize: 12, margin: '4px 0 0' }}>
-            Run date <b>{fmtDate(quote.runDate)}</b> ·{' '}
-            {quote.batchId ? 'adds to the open run' : 'the first add creates the run'}. Paid as its
-            own batch — lock and pay it like any other.
-          </p>
+          {target ? (
+            <p className="muted" style={{ fontSize: 12, margin: '4px 0 0' }}>
+              Added <b>on top of {target.label}</b> — each contractor gets one payment for
+              everything on that batch.
+            </p>
+          ) : (
+            <p className="muted" style={{ fontSize: 12, margin: '4px 0 0' }}>
+              Run date <b>{fmtDate(quote.runDate)}</b> ·{' '}
+              {quote.batchId ? 'adds to the open run' : 'the first add creates the run'}. Paid as
+              its own batch — lock and pay it like any other.
+            </p>
+          )}
 
           {runType === 'thirteenth' && (
             <div style={{ display: 'flex', gap: 6, marginTop: 10, alignItems: 'center' }}>
@@ -194,7 +225,7 @@ export const BenefitRunModal = ({ companyId, runType, onClose, onSaved }: Benefi
 
           {quote.lines.length > 0 && (
             <div style={sectionStyle}>
-              <span className="section-label">On this run</span>
+              <span className="section-label">{target ? 'On this batch' : 'On this run'}</span>
               <table aria-label="Lines on this run" style={{ marginTop: 6 }}>
                 <tbody>
                   {quote.lines.map((l) => (
@@ -230,7 +261,7 @@ export const BenefitRunModal = ({ companyId, runType, onClose, onSaved }: Benefi
             {open.length === 0 ? (
               <p className="muted" style={{ fontSize: 12, margin: '6px 0 0' }}>
                 {quote.candidates.length > 0
-                  ? 'Everyone eligible is already on this run.'
+                  ? 'Everyone eligible is already on it.'
                   : 'No eligible contractors for this run.'}
               </p>
             ) : (
@@ -327,7 +358,7 @@ export const BenefitRunModal = ({ companyId, runType, onClose, onSaved }: Benefi
           disabled={busy || chosen.length === 0 || problems.length > 0}
           onClick={handleAdd}
         >
-          {busy ? 'Working…' : `Add ${chosen.length} to run · ${peso(total)}`}
+          {busy ? 'Working…' : `Add ${chosen.length} · ${peso(total)}`}
         </button>
       </div>
     </Modal>
