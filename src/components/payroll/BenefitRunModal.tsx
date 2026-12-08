@@ -268,7 +268,11 @@ export const BenefitRunModal = ({ companyId, runType, onClose, onSaved }: Benefi
                               </div>
                             )}
                           </td>
-                          <td data-label="Paid this year">{peso(c.paidThisYearPhp)}</td>
+                          <td data-label="Paid this year">
+                            {c.paidEarlyOn
+                              ? `Paid early ${fmtDate(c.paidEarlyOn)}`
+                              : peso(c.paidThisYearPhp)}
+                          </td>
                           <td>
                             <input
                               type="number"
