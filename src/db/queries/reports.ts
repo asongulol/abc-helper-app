@@ -5,7 +5,10 @@
 import 'server-only';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Database } from '@/db/types';
+import type { ContractorExtras } from '@/lib/reports/contractor-report';
+import { readRecipients } from '@/lib/wise/recipients';
 import { selectAll } from './paging';
+import { fetchWorkerClientsMap } from './workers';
 
 type Db = SupabaseClient<Database>;
 
@@ -272,4 +275,111 @@ export const fetchReportPayments = async (
       status: p.status,
     };
   });
+};
+
+// ---------------------------------------------------------------------------
+// Report builder — contractor details that live outside the roster row
+// ---------------------------------------------------------------------------
+
+const day = (ts: string | null | undefined): string => (ts ?? '').slice(0, 10);
+
+/**
+ * Per-worker extras for the report builder, pre-rendered as text: engagement
+ * dates, clients, Wise recipients, documents on file, the contract of record,
+ * portal login and onboarding. All RLS reads (admin_can_see_worker), the same
+ * rows the contractor profile tabs show.
+ *
+ * ponytail: unpaged — each read is far under PostgREST's 1000-row cap for one
+ * company (documents is the largest, a handful per worker). Page with
+ * selectAll if a company ever nears ~100 contractors.
+ */
+export const fetchContractorExtras = async (
+  db: Db,
+  companyId: string,
+  workerIds: string[],
+): Promise<Record<string, ContractorExtras>> => {
+  const out: Record<string, ContractorExtras> = {};
+  if (workerIds.length === 0) return out;
+  const at = (id: string): ContractorExtras => {
+    out[id] ??= {};
+    return out[id];
+  };
+
+  const [links, clients, docs, contracts, logins, onboarding] = await Promise.all([
+    db
+      .from('worker_companies')
+      .select(
+        'worker_id, started_on, ended_on, hubstaff_user_id, workers(created_at, wise_recipients, wise_recipient_id, wise_recipient_uuid)',
+      )
+      .eq('company_id', companyId),
+    fetchWorkerClientsMap(db, workerIds),
+    db
+      .from('documents')
+      .select('worker_id, kind, title, review_status, expires_on')
+      .in('worker_id', workerIds)
+      .not('storage_path', 'is', null)
+      .order('kind'),
+    db
+      .from('contract_versions')
+      .select(
+        'worker_id, version, effective_from, signed_at, countersigned_at, notice_days, position, schedule',
+      )
+      .eq('company_id', companyId)
+      .eq('status', 'active'),
+    db
+      .from('contractor_logins')
+      .select('worker_id, email, status, last_login_at')
+      .in('worker_id', workerIds),
+    db
+      .from('onboarding_progress')
+      .select('worker_id, current_stage, completed_at, stalled')
+      .in('worker_id', workerIds),
+  ]);
+  for (const r of [links, docs, contracts, logins, onboarding]) {
+    if (r.error) throw new Error(`contractor report: ${r.error.message}`);
+  }
+
+  for (const l of links.data ?? []) {
+    const x = at(l.worker_id);
+    x.startedOn = l.started_on ?? '';
+    x.endedOn = l.ended_on ?? '';
+    x.hubstaffUserId = l.hubstaff_user_id == null ? '' : String(l.hubstaff_user_id);
+    if (l.workers) {
+      x.profileCreated = day(l.workers.created_at);
+      x.wiseRecipients = readRecipients(l.workers)
+        .map((e, i) => `${e.label}${e.id != null ? ` #${e.id}` : ''}${i === 0 ? ' (default)' : ''}`)
+        .join('; ');
+    }
+  }
+  for (const [id, names] of Object.entries(clients)) at(id).clients = names.join(', ');
+  for (const d of docs.data ?? []) {
+    const x = at(d.worker_id);
+    const one = `${d.title || d.kind} (${d.review_status}${d.expires_on ? `, expires ${d.expires_on}` : ''})`;
+    x.documents = x.documents ? `${x.documents}; ${one}` : one;
+  }
+  for (const c of contracts.data ?? []) {
+    Object.assign(at(c.worker_id), {
+      contractVersion: `v${c.version}`,
+      contractEffective: c.effective_from,
+      contractSigned: day(c.signed_at),
+      contractCountersigned: day(c.countersigned_at),
+      noticeDays: String(c.notice_days),
+      position: c.position ?? '',
+      schedule: c.schedule ?? '',
+    } satisfies ContractorExtras);
+  }
+  for (const l of logins.data ?? []) {
+    Object.assign(at(l.worker_id), {
+      portalEmail: l.email ?? '',
+      portalStatus: l.status,
+      lastLogin: day(l.last_login_at),
+    } satisfies ContractorExtras);
+  }
+  for (const o of onboarding.data ?? []) {
+    Object.assign(at(o.worker_id), {
+      onboardingStage: o.current_stage + (o.stalled ? ' (stalled)' : ''),
+      onboardingCompleted: day(o.completed_at),
+    } satisfies ContractorExtras);
+  }
+  return out;
 };

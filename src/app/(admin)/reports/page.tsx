@@ -4,6 +4,7 @@ import { ContractorReport } from '@/components/reports/ContractorReport';
 import { ReportsClient } from '@/components/reports/ReportsClient';
 import { createServerSupabase } from '@/db/clients/server';
 import { fetchRates } from '@/db/queries/payroll';
+import { fetchContractorExtras } from '@/db/queries/reports';
 import { fetchRoster } from '@/db/queries/workers';
 import { getReportsData } from '@/server/actions/reports-detail';
 import { getCurrentAdmin } from '@/server/auth/admin';
@@ -27,13 +28,19 @@ export default async function ReportsPage() {
     );
   }
 
-  // Roster + rates feed the custom contractor report — the same RLS reads the
-  // Contractors screen makes (the roster is already cached for the ⌘K palette).
+  // The report builder reads the roster, rates and profile extras — the same
+  // RLS reads the Contractors screen makes (the roster is already cached for
+  // the ⌘K palette).
   const db = await createServerSupabase();
-  const [res, roster, rates] = await Promise.all([
+  const roster = await fetchRoster(db, companyId);
+  const [res, rates, extras] = await Promise.all([
     getReportsData(companyId),
-    fetchRoster(db, companyId),
     fetchRates(db, companyId),
+    fetchContractorExtras(
+      db,
+      companyId,
+      roster.map((w) => w.workerId),
+    ),
   ]);
   if (!res.ok) {
     return (
@@ -50,6 +57,8 @@ export default async function ReportsPage() {
       <ContractorReport
         roster={roster}
         rates={rates}
+        extras={extras}
+        summary={res.data.summary}
         today={new Date().toISOString().slice(0, 10)}
       />
     </>
