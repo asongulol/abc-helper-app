@@ -10,7 +10,7 @@
  * src/lib/reports/contractor-report.ts; this file is state and markup.
  */
 
-import { useRef, useState, useTransition } from 'react';
+import { useState, useTransition } from 'react';
 import { ContractorPicker, Modal } from '@/components/ui';
 import type { RosterWorker } from '@/db/queries/workers';
 import { fullName } from '@/lib/names';
@@ -18,7 +18,6 @@ import type { RateRow } from '@/lib/pay/rates';
 import {
   type ContractorExtras,
   contractorReportCsv,
-  contractorReportHtml,
   contractorReportRows,
   MATCH_LABELS,
   type Match,
@@ -30,6 +29,7 @@ import {
   type SuggestedReport,
 } from '@/lib/reports/contractor-report';
 import { downloadCsv } from '@/lib/reports/csv';
+import { contractorReportPdf } from '@/lib/reports/pdf';
 import { deleteSavedReport, saveReport } from '@/server/actions/reports';
 import type { SummaryWorkerRow } from '@/server/actions/reports-detail';
 
@@ -100,8 +100,9 @@ export const ContractorReport = ({
   const [saved, setSaved] = useState(savedReports);
   const [saveError, setSaveError] = useState('');
   const [saving, startSave] = useTransition();
-  const [pdfOpen, setPdfOpen] = useState(false);
-  const frame = useRef<HTMLIFrameElement>(null);
+  /** Blob URL of the PDF on screen; null when the viewer is closed. */
+  const [pdfUrl, setPdfUrl] = useState<string | null>(null);
+  const [pdfBusy, startPdf] = useTransition();
 
   /** Run a save/delete action and take the company's saved reports as they now stand. */
   const change = (run: () => ReturnType<typeof saveReport>) =>
@@ -190,6 +191,20 @@ export const ContractorReport = ({
   const subtitle = `${workers.length} contractor${workers.length === 1 ? '' : 's'} · Status: ${[...statuses].join(', ') || 'none'} · ${windowText} · As of ${today}`;
   const ready = workers.length > 0 && picked.size > 0;
   const fileStem = title.toLowerCase().replace(/[^a-z0-9]+/g, '_');
+
+  const openPdf = () =>
+    startPdf(async () => {
+      try {
+        setPdfUrl(URL.createObjectURL(await contractorReportPdf(title, subtitle, table)));
+        setSaveError('');
+      } catch {
+        setSaveError('Could not build the PDF. Try again, or download the CSV instead.');
+      }
+    });
+  const closePdf = () => {
+    if (pdfUrl) URL.revokeObjectURL(pdfUrl);
+    setPdfUrl(null);
+  };
 
   return (
     <div className="card">
@@ -446,10 +461,10 @@ export const ContractorReport = ({
         <button
           type="button"
           className="btn ghost sm"
-          disabled={!ready}
-          onClick={() => setPdfOpen(true)}
+          disabled={!ready || pdfBusy}
+          onClick={openPdf}
         >
-          View as PDF
+          {pdfBusy ? 'Building PDF…' : 'View as PDF'}
         </button>
         <button
           type="button"
@@ -507,37 +522,25 @@ export const ContractorReport = ({
         </div>
       )}
 
-      {pdfOpen && (
-        <Modal title={title} onClose={() => setPdfOpen(false)} maxWidth={1200}>
-          <p className="sub">
-            This is the page as it will print. Choose <b>Save as PDF</b> in the print dialog to keep
-            a file.
-          </p>
-          {/* No allow-scripts: the page is static, and nothing in it may run. */}
+      {pdfUrl && (
+        <Modal title={title} onClose={closePdf} maxWidth={1200}>
           <iframe
-            ref={frame}
-            title={`${title} — PDF view`}
-            sandbox="allow-same-origin allow-modals"
-            srcDoc={contractorReportHtml(title, subtitle, table)}
+            title={`${title} — PDF`}
+            src={pdfUrl}
             style={{
               width: '100%',
-              height: '65vh',
+              height: '70vh',
               border: '1px solid var(--border)',
               borderRadius: 8,
-              background: '#fff',
             }}
           />
           <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 10 }}>
-            <button type="button" className="btn ghost sm" onClick={() => setPdfOpen(false)}>
+            <button type="button" className="btn ghost sm" onClick={closePdf}>
               Close
             </button>
-            <button
-              type="button"
-              className="btn sm"
-              onClick={() => frame.current?.contentWindow?.print()}
-            >
-              Print / Save as PDF
-            </button>
+            <a className="btn sm" href={pdfUrl} download={`${fileStem}_${today}.pdf`}>
+              Download PDF
+            </a>
           </div>
         </Modal>
       )}

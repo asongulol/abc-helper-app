@@ -3,7 +3,6 @@ import type { RosterWorker } from '@/db/queries/workers';
 import {
   benefitsSummary,
   contractorReportCsv,
-  contractorReportHtml,
   contractorReportRows,
   matchesWindow,
   payMethods,
@@ -155,14 +154,5 @@ describe('report builder', () => {
     expect(SavedReportSchema.safeParse({ ...ok, months: ['13'] }).success).toBe(false);
     expect(SavedReportSchema.safeParse({ ...ok, day: '32' }).success).toBe(false);
     expect(SavedReportSchema.safeParse({ ...ok, fields: [] }).success).toBe(false);
-  });
-
-  it('escapes profile text in the PDF view', () => {
-    const html = contractorReportHtml('R&D', 'x', {
-      header: ['Contractor'],
-      rows: [['<img src=x onerror=alert(1)>']],
-    });
-    expect(html).toContain('<h1>R&amp;D</h1>');
-    expect(html).toContain('<td>&lt;img src=x onerror=alert(1)&gt;</td>');
   });
 });

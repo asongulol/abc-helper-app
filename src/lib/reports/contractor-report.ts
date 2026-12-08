@@ -512,34 +512,3 @@ export const contractorReportRows = (
 
 export const contractorReportCsv = (t: { header: string[]; rows: string[][] }): string =>
   [t.header, ...t.rows].map((r) => r.map(csvEscape).join(',')).join('\n');
-
-const esc = (v: string): string =>
-  v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-
-/**
- * The report as a self-contained, print-ready HTML page (landscape) — shown on
- * screen in a frame and turned into a PDF by the browser's own print dialog.
- * Every value is escaped: profile fields are typed by contractors in the portal.
- *
- * ponytail: the browser makes the PDF, so no PDF library ships. Add one only if
- * a PDF must be produced without a person at the print dialog (e.g. emailed).
- */
-export const contractorReportHtml = (
-  title: string,
-  subtitle: string,
-  t: { header: string[]; rows: string[][] },
-): string => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${esc(title)}</title><style>
-@page { size: landscape; margin: 12mm; }
-body { font: 11px/1.35 system-ui, -apple-system, 'Segoe UI', sans-serif; color: #111827; margin: 16px; }
-h1 { font-size: 16px; margin: 0 0 2px; }
-p { margin: 0 0 10px; color: #5c6677; }
-table { border-collapse: collapse; width: 100%; }
-th, td { border: 1px solid #ccd3dd; padding: 3px 6px; text-align: left; vertical-align: top; }
-th { background: #f3f4f6; }
-thead { display: table-header-group; }
-tr { break-inside: avoid; }
-</style></head><body><h1>${esc(title)}</h1><p>${esc(subtitle)}</p><table><thead><tr>${t.header
-  .map((h) => `<th scope="col">${esc(h)}</th>`)
-  .join('')}</tr></thead><tbody>${t.rows
-  .map((r) => `<tr>${r.map((c) => `<td>${esc(c)}</td>`).join('')}</tr>`)
-  .join('')}</tbody></table></body></html>`;
