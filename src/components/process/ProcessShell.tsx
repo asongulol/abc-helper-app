@@ -11,7 +11,6 @@
 
 import Link from 'next/link';
 import { OFF_CYCLE_LABEL } from '@/lib/payroll/batch-window';
-import { PayTogether } from './PayTogether';
 
 export interface ReadyPeriod {
   id: string;
@@ -36,19 +35,9 @@ interface ProcessShellProps {
   drafts: DraftRef[];
   /** Pending time entries in Time & Approval (legacy `prep.pending`). */
   pending: number;
-  companyId: string;
-  /** wiseBatch is OWNER-gated; non-owners get the file route only. */
-  isOwner: boolean;
 }
 
-export const ProcessShell = ({
-  ready,
-  paid,
-  drafts,
-  pending,
-  companyId,
-  isOwner,
-}: ProcessShellProps) => (
+export const ProcessShell = ({ ready, paid, drafts, pending }: ProcessShellProps) => (
   <div>
     <div className="card">
       <h2>Process payroll</h2>
@@ -161,8 +150,19 @@ export const ProcessShell = ({
               ))}
             </tbody>
           </table>
+          {/* Several locked runs → the SAME pay screen a single run gets, over all of them. */}
           {ready.length > 1 && (
-            <PayTogether periods={ready} companyId={companyId} isOwner={isOwner} />
+            <p style={{ margin: '12px 0 0' }}>
+              <Link
+                className="btn sm"
+                href={`/process?periods=${ready.map((p) => p.id).join(',')}`}
+              >
+                Pay all {ready.length} runs together
+              </Link>{' '}
+              <span className="muted">
+                One pay list and one Wise file to fund, instead of {ready.length}.
+              </span>
+            </p>
           )}
         </div>
       )}

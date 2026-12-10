@@ -5,7 +5,8 @@ import { ProcessShell } from '@/components/process/ProcessShell';
 import { createServerSupabase } from '@/db/clients/server';
 import { getPayfileDownloads } from '@/db/queries/audit';
 import { countPendingTimeApprovals } from '@/db/queries/overview';
-import { fetchPeriodSummaries } from '@/db/queries/payroll';
+import { fetchPeriodSummaries, type ProcessPayment } from '@/db/queries/payroll';
+import { OFF_CYCLE_LABEL } from '@/lib/payroll/batch-window';
 import { getProcessPayments } from '@/server/actions/payroll';
 import { getCurrentAdmin } from '@/server/auth/admin';
 import { getTrackerCompanyId } from '@/server/company';
@@ -17,7 +18,7 @@ export const metadata = {
 export default async function ProcessPage({
   searchParams,
 }: {
-  searchParams: Promise<{ period?: string }>;
+  searchParams: Promise<{ period?: string; periods?: string }>;
 }) {
   const admin = await getCurrentAdmin();
   if (!admin) redirect('/login');
@@ -35,8 +36,74 @@ export default async function ProcessPage({
   }
 
   const db = await createServerSupabase();
-  const { period: periodId } = await searchParams;
+  const { period: periodId, periods: periodIds } = await searchParams;
   const allPeriods = await fetchPeriodSummaries(db, companyId);
+
+  // Several locked runs on ONE pay screen — the same screen a single run gets
+  // (owner, 2026-12-10). Locked only: a paid run has nothing left to combine.
+  const together = (periodIds ?? '')
+    .split(',')
+    .flatMap((id) => allPeriods.filter((p) => p.id === id && p.state === 'locked'));
+  if (together.length > 1) {
+    const payments: ProcessPayment[] = [];
+    let failed: string | null = null;
+    for (const p of together) {
+      const res = await getProcessPayments({ periodId: p.id, companyId });
+      if (!res.ok) {
+        failed = res.error;
+        break;
+      }
+      payments.push(...res.data.payments);
+    }
+    if (failed) {
+      // Never a partial list — a run that failed to load would silently go unpaid.
+      return (
+        <div className="card">
+          <h2>Process payroll</h2>
+          <div className="banner error" style={{ marginBottom: 12 }}>
+            <span>
+              <b>Could not load these runs&apos; payments.</b> {failed} Nothing has changed — reload
+              to try again.
+            </span>
+          </div>
+          <Link className="btn ghost sm" href="/process">
+            ← Back to batches
+          </Link>
+        </div>
+      );
+    }
+    // Newest first across the runs, so "already downloaded" names the latest one.
+    const logs = await Promise.all(
+      together.map((p) => getPayfileDownloads(db, p.id, admin.email).catch(() => null)),
+    );
+    const downloads = logs.some((l) => l === null)
+      ? null
+      : logs.flatMap((l) => l ?? []).sort((a, b) => b.at.localeCompare(a.at));
+    const dates = (pick: (p: (typeof together)[number]) => string | null) =>
+      together.flatMap((p) => pick(p) ?? []).sort();
+    return (
+      <ProcessPay
+        downloads={downloads}
+        period={{
+          id: together.map((p) => p.id).join('+'),
+          periodStart: dates((p) => p.periodStart)[0] ?? '',
+          periodEnd: dates((p) => p.periodEnd).at(-1) ?? '',
+          payDate: dates((p) => p.payDate).at(-1) ?? null,
+          state: 'locked',
+        }}
+        runs={together.map((p) => ({
+          id: p.id,
+          label:
+            p.kind === 'off_cycle'
+              ? (OFF_CYCLE_LABEL[p.runType ?? 'standard'] ?? 'Off-cycle run')
+              : `${p.periodStart} → ${p.periodEnd}`,
+        }))}
+        companyId={companyId}
+        initialPayments={payments}
+        isOwner={admin.isOwner}
+      />
+    );
+  }
 
   // Detail view: a specific locked/paid batch → the pay-execution panel.
   if (periodId) {
@@ -105,14 +172,5 @@ export default async function ProcessPage({
     .map((p) => ({ start: p.periodStart, end: p.periodEnd }))
     .sort((a, b) => (b.start || '').localeCompare(a.start || ''));
 
-  return (
-    <ProcessShell
-      ready={ready}
-      paid={paid}
-      drafts={drafts}
-      pending={pending}
-      companyId={companyId}
-      isOwner={admin.isOwner}
-    />
-  );
+  return <ProcessShell ready={ready} paid={paid} drafts={drafts} pending={pending} />;
 }
