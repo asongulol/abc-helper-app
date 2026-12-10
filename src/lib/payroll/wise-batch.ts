@@ -46,28 +46,28 @@ const fmtAmount = (n: number): string => {
 };
 
 /** A Wise row that can't be uploaded, with the reason to show the admin. */
-export type DroppedWiseRow = WiseBatchRow & {
+export type DroppedWiseRow<T extends WiseBatchRow = WiseBatchRow> = T & {
   reason: 'no Wise recipient UUID' | 'no amount';
 };
 
-export interface WiseBatchResult {
+export interface WiseBatchResult<T extends WiseBatchRow = WiseBatchRow> {
   csv: string;
   filename: string;
   /** Wise rows with a UUID and a positive net — the ones written to the CSV. */
-  included: WiseBatchRow[];
+  included: T[];
   /** Wise rows Wise would reject, each carrying why. */
-  dropped: DroppedWiseRow[];
+  dropped: DroppedWiseRow<T>[];
 }
 
-export const buildWiseBatch = (
-  rows: readonly WiseBatchRow[],
+export const buildWiseBatch = <T extends WiseBatchRow>(
+  rows: readonly T[],
   opts: {
     periodStart: string;
     periodEnd: string;
     sourceCurrency?: string;
     targetCurrency?: string;
   },
-): WiseBatchResult => {
+): WiseBatchResult<T> => {
   const src = opts.sourceCurrency ?? 'USD';
   const tgt = opts.targetCurrency ?? 'PHP';
   // `amount` below is netPhp with amountCurrency='target' — a PESO figure. Any
@@ -83,7 +83,7 @@ export const buildWiseBatch = (
   // already skips these (`triageDraftRow`: "no amount"); the manual file didn't.
   // Lock refuses a null or negative net but not a zero one.
   const included = wiseRows.filter((r) => !!r.wiseRecipientUuid && r.netPhp > 0);
-  const dropped: DroppedWiseRow[] = wiseRows
+  const dropped: DroppedWiseRow<T>[] = wiseRows
     .filter((r) => !r.wiseRecipientUuid || !(r.netPhp > 0))
     .map((r) => ({
       ...r,

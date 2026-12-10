@@ -1164,6 +1164,12 @@ export async function serviceCancelTransfer(
   payment: { id: string; wise_transfer_id: string | null; note: string | null },
   reason?: string,
   api: WiseApi = realWiseApi,
+  /**
+   * Also detach the cancelled draft, so the row is WAITING again and can go on
+   * the Wise import file. Stricter than a plain cancel: only a draft that was
+   * never funded — a bulk button must not pull back money already moving.
+   */
+  release = false,
 ): Promise<CancelTransferResult> {
   const transferId = payment.wise_transfer_id;
   if (!transferId) throw new Error('This payment is not linked to a Wise transfer.');
@@ -1180,14 +1186,22 @@ export async function serviceCancelTransfer(
     throw new Error(`Transfer ${transferId} is ${previousStatus} — it cannot be cancelled.`);
   }
 
+  if (release && previousStatus !== 'incoming_payment_waiting') {
+    throw new Error(
+      `Transfer ${transferId} is ${previousStatus} — it has been funded or is moving. Left alone.`,
+    );
+  }
+
   const { status } = await api.cancelTransfer(transferId);
 
-  await appendPaymentNote(
-    db,
-    payment.id,
-    `Cancelled draft #${transferId}${reason ? `: ${reason}` : ''}`,
-    payment.note,
-  );
+  const note = `Cancelled draft #${transferId}${reason ? `: ${reason}` : ''}`;
+  // Detach only once Wise confirms the cancel: a row with no transfer id is
+  // payable again, so a still-live draft must keep its claim (RP-09).
+  if (release && status === 'cancelled') {
+    await clearPaymentLink(db, payment.id, { note, status: '', existingNote: payment.note });
+  } else {
+    await appendPaymentNote(db, payment.id, note, payment.note);
+  }
 
   return { transferId, previousStatus, status };
 }

@@ -6,7 +6,7 @@ vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'http://localhost:54321');
 vi.stubEnv('NEXT_PUBLIC_SUPABASE_ANON_KEY', 'test-anon-key-0000000000000000');
 vi.stubEnv('SUPABASE_SERVICE_KEY', 'test-service-key-0000000000000000');
 
-const { planCombinedBatch } = await import('@/components/process/PayTogether');
+const { planCombinedBatch, summarizeCombined } = await import('@/components/process/PayTogether');
 
 const row = (id: string, over: Partial<ProcessPayment> = {}) =>
   ({
@@ -64,6 +64,43 @@ describe('planCombinedBatch — one Wise batch across locked runs', () => {
       { paymentId: 'lea', name: 'lea', reason: 'is paid to a Wise account' },
     ]);
     expect(plan.leftOut).toBe(1); // the held row is counted once, not as blocked too
+  });
+
+  it('the import file takes everyone still waiting — also who the API cannot draft', () => {
+    const plan = planCombinedBatch(
+      [
+        row('ok'),
+        row('lea'),
+        row('uuidonly', { wiseRecipientId: null, wiseRecipientUuid: 'u-1' }),
+        row('drafted', { wiseTransferId: '123' }),
+        row('paid', { paidAt: '2026-12-09T00:00:00Z' }),
+        row('held', { holdReason: 're-sign pending' }),
+        row('bpi', { payoutMethod: 'bpi' }),
+      ],
+      { 'w-lea': 'is paid to a Wise account' },
+    );
+    // Drafted / paid would pay twice; held is withheld; BPI is not a Wise row.
+    expect(plan.fileRows.map((p) => p.paymentId)).toEqual(['ok', 'lea', 'uuidonly']);
+    // The one with a draft is reported, so the owner knows why it is in neither route.
+    expect(plan.drafted.map((p) => p.paymentId)).toEqual(['drafted']);
+  });
+
+  it('summarizeCombined: the runs read as one pay list, one line per contractor', () => {
+    const rows = summarizeCombined(
+      [
+        row('b1', { workerId: 'w1', name: 'Ana', netPhp: 1000, wiseTransferId: '9' }),
+        row('t1', { workerId: 'w1', name: 'Ana', netPhp: 2500.5, wiseTransferId: '8' }),
+        row('b2', { workerId: 'w2', name: 'Zed', netPhp: 700 }),
+        row('t3', { workerId: 'w3', name: 'Bea', netPhp: 50, paidAt: '2026-12-09T00:00:00Z' }),
+        row('b3', { workerId: 'w3', name: 'Bea', netPhp: 60 }),
+      ],
+      { b1: 'bonus', b2: 'bonus', b3: 'bonus', t1: '13th', t3: '13th' },
+    );
+    expect(rows.map((r) => [r.name, r.byRun, r.total, r.status])).toEqual([
+      ['Ana', { bonus: 1000, '13th': 2500.5 }, 3500.5, 'drafted'],
+      ['Bea', { '13th': 50, bonus: 60 }, 110, 'paid + waiting'], // never rounded up to "paid"
+      ['Zed', { bonus: 700 }, 700, 'waiting'],
+    ]);
   });
 
   it('draftBlocker: blocked only when NO saved recipient can take an API draft', async () => {
