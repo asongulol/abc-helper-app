@@ -28,7 +28,7 @@ import { buildWiseBatch } from '@/lib/payroll/wise-batch';
 import { draftBlocker, WISE_ACCOUNT_REASON } from '@/lib/wise/draft-error';
 import { logPayfileDownload } from '@/server/actions/audit';
 import { getProcessPayments } from '@/server/actions/payroll';
-import { wiseBatch, wiseVerifyPeriodRecipients } from '@/server/actions/wise';
+import { wiseBatch, wiseCancelDrafts, wiseVerifyPeriodRecipients } from '@/server/actions/wise';
 import type { ReadyPeriod } from './ProcessShell';
 import { toRows } from './WisePayoutsPanel';
 
@@ -57,7 +57,7 @@ export const planCombinedBatch = (
     // do with it. Never a drafted or paid row (that pays twice), never a held one.
     fileRows: unpaid.filter((p) => p.payoutMethod === 'wise' && !p.wiseTransferId && !p.holdReason),
     // Already drafted through the API and not paid yet — in neither route again.
-    drafted: unpaid.filter((p) => p.payoutMethod === 'wise' && p.wiseTransferId).length,
+    drafted: unpaid.filter((p) => p.payoutMethod === 'wise' && p.wiseTransferId),
     totalPhp: rows.reduce((s, r) => s + Number(r.amount), 0),
     leftOut: waiting.length - ready.length,
     notWise: unpaid.filter((p) => p.payoutMethod !== 'wise').length,
@@ -123,18 +123,52 @@ export function PayTogether({
         for (const pay of r.data.payments) runOf[pay.paymentId] = p.id;
       }
       const next = planCombinedBatch(all);
-      if (next.items.length === 0 && next.fileRows.length === 0) {
-        notify(
-          next.drafted
-            ? `Nothing is waiting: all ${next.drafted} Wise payment(s) on these runs already have a draft transfer — fund them in Wise.`
-            : 'No Wise contractors are waiting to be paid on these runs.',
-          { type: 'warn' },
-        );
+      if (next.fileRows.length === 0 && next.drafted.length === 0) {
+        notify('No Wise contractors are waiting to be paid on these runs.', { type: 'warn' });
         return;
       }
       setPlan({ ...next, runOf, payments: all });
       setViaApi(false);
       setFileTaken(false);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /**
+   * Cancel the unfunded API drafts these runs hold, so everyone goes on ONE
+   * import file. Wise is asked per draft; a funded one is refused and left alone.
+   */
+  const cancelDrafts = async ({ drafted }: Plan) => {
+    if (
+      !window.confirm(
+        `Cancel ${drafted.length} unfunded draft transfer(s) in Wise?\n\nThey have never held money, so nothing moves. Any draft you already funded is left alone. Afterwards these people are in the Wise import file with everyone else.`,
+      )
+    )
+      return;
+    setBusy(true);
+    try {
+      const r = await wiseCancelDrafts(drafted.map((p) => p.paymentId));
+      if (!r.ok) {
+        notify(r.error, { type: 'error', persistent: true });
+        return;
+      }
+      const kept = r.data.filter((x) => x.error);
+      notify(
+        `Cancelled ${r.data.length - kept.length} draft(s) in Wise.${
+          kept.length
+            ? ` ${kept.length} NOT cancelled: ${kept
+                .map(
+                  (x) =>
+                    `${drafted.find((p) => p.paymentId === x.paymentId)?.name ?? x.paymentId} (${x.error})`,
+                )
+                .join('; ')}.`
+            : ''
+        }`,
+        { type: kept.length ? 'error' : 'success', persistent: kept.length > 0 },
+      );
+      router.refresh();
+      await load();
     } finally {
       setBusy(false);
     }
@@ -397,8 +431,8 @@ export function PayTogether({
           payments, and fund it there.
           {fileAll.dropped.length > 0 &&
             ` NOT in the file: ${fileAll.dropped.map((d) => `${d.name} (${d.reason})`).join('; ')}.`}
-          {plan.drafted > 0 &&
-            ` ${plan.drafted} more already have a Wise draft transfer — fund those in Wise; they are not in the file.`}
+          {plan.drafted.length > 0 &&
+            ` ${plan.drafted.length} more already have a Wise draft transfer and are NOT in the file — fund those drafts in Wise, or cancel them to put everyone in one file.`}
           {plan.notWise > 0 &&
             ` ${plan.notWise} row(s) are not paid by Wise — they stay on each run's own pay list.`}
         </span>
@@ -432,6 +466,21 @@ export function PayTogether({
             Cancel
           </button>
         </div>
+        {isOwner && plan.drafted.length > 0 && (
+          <p style={{ margin: '8px 0 0', fontWeight: 400 }}>
+            <button
+              type="button"
+              className="btn ghost sm"
+              disabled={busy}
+              onClick={() => cancelDrafts(plan)}
+              title="Cancels each unfunded draft in Wise and frees its row, so it joins the import file. A funded draft is left alone."
+            >
+              {busy
+                ? 'Working…'
+                : `Cancel the ${plan.drafted.length} Wise draft(s) — put everyone in one file`}
+            </button>
+          </p>
+        )}
         {/* The API route: owner-only, and only when asked for. */}
         {isOwner && !viaApi && plan.items.length > 0 && (
           <p style={{ margin: '8px 0 0', fontWeight: 400 }}>

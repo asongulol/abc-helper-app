@@ -126,6 +126,48 @@ describe('serviceCancelTransfer — refusal ladder on the seam', () => {
     );
   });
 
+  it('release: cancels a never-funded draft and frees the row for the import file', async () => {
+    const { client, tables } = fakeSupabase({
+      payments: [payment('p1', { wise_transfer_id: '101', note: 'kept' })],
+    });
+    const api = fakeWise({
+      transfers: [wiseDetail({ id: 101, status: 'incoming_payment_waiting' })],
+    });
+
+    await serviceCancelTransfer(
+      client,
+      { id: 'p1', wise_transfer_id: '101', note: 'kept' },
+      'file instead',
+      api,
+      true,
+    );
+
+    const row = tables.payments?.find((p) => p.id === 'p1');
+    expect(api.calls.cancels).toEqual(['101']);
+    expect(row?.wise_transfer_id).toBeNull();
+    expect(row?.note).toBe('kept\nCancelled draft #101: file instead');
+  });
+
+  it('release: leaves a funded, moving transfer alone — no cancel, link kept', async () => {
+    const { client, tables } = fakeSupabase({
+      payments: [payment('p1', { wise_transfer_id: '101' })],
+    });
+    const api = fakeWise({ transfers: [wiseDetail({ id: 101, status: 'processing' })] });
+
+    await expect(
+      serviceCancelTransfer(
+        client,
+        { id: 'p1', wise_transfer_id: '101', note: null },
+        '',
+        api,
+        true,
+      ),
+    ).rejects.toThrow(/funded or is moving/);
+
+    expect(api.calls.cancels).toEqual([]);
+    expect(tables.payments?.find((p) => p.id === 'p1')?.wise_transfer_id).toBe('101');
+  });
+
   it('refuses a transfer that already paid, and one it cannot find', async () => {
     const { client } = fakeSupabase({ payments: [] });
     const api = fakeWise({

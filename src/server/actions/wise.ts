@@ -766,6 +766,62 @@ export async function wiseCancelTransfer(
   }
 }
 
+/**
+ * OWNER-only: cancel the unfunded drafts these payments hold and put the rows
+ * back to WAITING, so they can all go on one Wise import file instead.
+ *
+ * Row by row, never all-or-nothing: a draft that was funded, already paid, or
+ * that Wise will not cancel is left exactly as it is and reported by reason.
+ * No money moves — an unfunded draft never held any.
+ */
+export async function wiseCancelDrafts(
+  paymentIds: string[],
+): Promise<WiseActionResult<{ paymentId: string; transferId?: string; error?: string }[]>> {
+  try {
+    await requireOwner();
+    const parsed = WiseDraftSchema.safeParse({ paymentIds });
+    if (!parsed.success) return fail(parsed.error.issues[0]?.message ?? 'Invalid input');
+
+    const db = createServiceClient();
+    const { data, error } = await db
+      .from('payments')
+      .select('id, company_id, wise_transfer_id, note, paid_at')
+      .in('id', parsed.data.paymentIds);
+    if (error) return fail(error.message);
+
+    const out: { paymentId: string; transferId?: string; error?: string }[] = [];
+    for (const row of data ?? []) {
+      if (!row.wise_transfer_id) continue;
+      if (row.paid_at) {
+        out.push({ paymentId: row.id, error: 'already marked paid — left alone' });
+        continue;
+      }
+      try {
+        const reason = 'paying by Wise import file instead';
+        const res = await serviceCancelTransfer(db, row, reason, undefined, true);
+        void logEvent({
+          companyId: row.company_id,
+          action: 'wise_cancel',
+          entity: row.id,
+          detail: { ...res, reason, released: res.status === 'cancelled' },
+        });
+        out.push(
+          res.status === 'cancelled'
+            ? { paymentId: row.id, transferId: res.transferId }
+            : { paymentId: row.id, error: `Wise answered ${res.status} — still linked` },
+        );
+      } catch (e) {
+        out.push({ paymentId: row.id, error: e instanceof Error ? e.message : String(e) });
+      }
+    }
+    revalidatePath('/batches');
+    revalidatePath('/process');
+    return ok(out);
+  } catch (e) {
+    return fail(e);
+  }
+}
+
 // ─── admin read-only lookups ──────────────────────────────────────────────────
 
 /** Admin: transfer status lookups for the given payment ids. */
