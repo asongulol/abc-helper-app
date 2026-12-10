@@ -185,12 +185,10 @@ export async function wiseDraft(paymentIds: string[]): Promise<WiseActionResult<
 export async function wiseBatch(
   items: WiseBatchItem[],
   name?: string,
-  /** Retry failed rows into the batch group they were meant for. */
-  intoBatchGroupId?: string,
 ): Promise<WiseActionResult<{ batchGroupId: string; results: DraftResult[] }>> {
   try {
     await requireOwner();
-    const parsed = WiseBatchSchema.safeParse({ items, name, batchGroupId: intoBatchGroupId });
+    const parsed = WiseBatchSchema.safeParse({ items, name });
     if (!parsed.success) return fail(parsed.error.issues[0]?.message ?? 'Invalid input');
 
     const db = createServiceClient();
@@ -227,13 +225,7 @@ export async function wiseBatch(
       );
     }
 
-    const { batchGroupId, results } = await serviceBatch(
-      db,
-      batchItems,
-      parsed.data.name,
-      undefined,
-      parsed.data.batchGroupId,
-    );
+    const { batchGroupId, results } = await serviceBatch(db, batchItems, parsed.data.name);
 
     const byId = new Map(rows.map((r) => [r.id, r]));
     void logEvent({
@@ -241,7 +233,6 @@ export async function wiseBatch(
       entity: 'payments',
       detail: {
         batchGroupId,
-        ...(parsed.data.batchGroupId ? { retry: true } : {}),
         count: results.length,
         drafted: results.filter((r) => r.status === 'drafted').length,
         // Per-row trail: what was actually drafted vs. the locked net it came from.

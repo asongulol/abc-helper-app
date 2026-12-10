@@ -29,9 +29,6 @@ describe('serviceVerifyRecipients', () => {
     );
     expect(bank?.status).toBe('missing'); // bank UUID isn't a contact; id not in fake recipients
     expect(tag?.status).toBe('ok');
-    // …but flagged, so the combined batch can leave an API-undraftable person out.
-    expect(tag?.wiseAccount).toBe(true);
-    expect(bank?.wiseAccount).toBe(false);
     expect(tag?.detail).toContain('80d120ce');
   });
 

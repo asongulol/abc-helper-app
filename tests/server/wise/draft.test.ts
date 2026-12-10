@@ -71,19 +71,6 @@ describe('serviceBatch — drafts inside the batch group, same guard', () => {
     expect(tables.payments?.find((p) => p.id === 'p-ok')?.wise_transfer_id).toBe('9001');
   });
 
-  it('a retry drafts into the EXISTING group and creates no second one', async () => {
-    const { client } = fakeSupabase({ workers: [worker], payments: [payment('p-ok')] });
-    const api = fakeWise();
-
-    const res = await serviceBatch(client, [{ paymentId: 'p-ok' }], undefined, api, 'bg-existing');
-
-    expect(res.batchGroupId).toBe('bg-existing');
-    expect(api.calls.batchGroups).toEqual([]);
-    expect(api.calls.transfers).toEqual([
-      { recipientId: 77, quoteId: 'q-1', batchGroupId: 'bg-existing' },
-    ]);
-  });
-
   it('throws before creating a group when nothing is eligible', async () => {
     const { client } = fakeSupabase({
       workers: [worker],
