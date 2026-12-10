@@ -66,6 +66,23 @@ describe('planCombinedBatch — one Wise batch across locked runs', () => {
     expect(plan.leftOut).toBe(1); // the held row is counted once, not as blocked too
   });
 
+  it('the import file takes everyone still waiting — also who the API cannot draft', () => {
+    const plan = planCombinedBatch(
+      [
+        row('ok'),
+        row('lea'),
+        row('uuidonly', { wiseRecipientId: null, wiseRecipientUuid: 'u-1' }),
+        row('drafted', { wiseTransferId: '123' }),
+        row('paid', { paidAt: '2026-12-09T00:00:00Z' }),
+        row('held', { holdReason: 're-sign pending' }),
+        row('bpi', { payoutMethod: 'bpi' }),
+      ],
+      { 'w-lea': 'is paid to a Wise account' },
+    );
+    // Drafted / paid would pay twice; held is withheld; BPI is not a Wise row.
+    expect(plan.fileRows.map((p) => p.paymentId)).toEqual(['ok', 'lea', 'uuidonly']);
+  });
+
   it('draftBlocker: blocked only when NO saved recipient can take an API draft', async () => {
     const { draftBlocker, WISE_ACCOUNT_REASON } = await import('@/lib/wise/draft-error');
     const bank = { id: 1, status: 'ok', wiseAccount: false, detail: 'PHP 123' };
