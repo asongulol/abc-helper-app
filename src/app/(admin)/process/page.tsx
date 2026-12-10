@@ -105,5 +105,14 @@ export default async function ProcessPage({
     .map((p) => ({ start: p.periodStart, end: p.periodEnd }))
     .sort((a, b) => (b.start || '').localeCompare(a.start || ''));
 
-  return <ProcessShell ready={ready} paid={paid} drafts={drafts} pending={pending} />;
+  return (
+    <ProcessShell
+      ready={ready}
+      paid={paid}
+      drafts={drafts}
+      pending={pending}
+      companyId={companyId}
+      isOwner={admin.isOwner}
+    />
+  );
 }
