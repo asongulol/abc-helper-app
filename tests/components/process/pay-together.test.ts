@@ -53,6 +53,33 @@ describe('planCombinedBatch — one Wise batch across locked runs', () => {
     expect(plan.onSeveralRuns).toBe(1);
   });
 
+  it('leaves out, by name and reason, whoever the Wise pre-check says cannot be drafted', () => {
+    const plan = planCombinedBatch(
+      [row('ok'), row('lea', { netPhp: 900 }), row('held', { holdReason: 'x', workerId: 'w-lea' })],
+      { 'w-lea': 'is paid to a Wise account' },
+    );
+    expect(plan.items).toEqual([{ paymentId: 'ok' }]);
+    expect(plan.totalPhp).toBe(1000);
+    expect(plan.blocked).toEqual([
+      { paymentId: 'lea', name: 'lea', reason: 'is paid to a Wise account' },
+    ]);
+    expect(plan.leftOut).toBe(1); // the held row is counted once, not as blocked too
+  });
+
+  it('draftBlocker: blocked only when NO saved recipient can take an API draft', async () => {
+    const { draftBlocker, WISE_ACCOUNT_REASON } = await import('@/lib/wise/draft-error');
+    const bank = { id: 1, status: 'ok', wiseAccount: false, detail: 'PHP 123' };
+    const tag = { id: 2, status: 'ok', wiseAccount: true, detail: 'Wisetag contact' };
+    const gone = { id: 3, status: 'missing', wiseAccount: false, detail: '#3 is not on Wise.' };
+    const uuidOnly = { id: null, status: 'unverified', wiseAccount: false, detail: 'UUID only' };
+
+    expect(draftBlocker([bank])).toBeNull();
+    expect(draftBlocker([tag, bank])).toBeNull(); // the draft fails over to the bank
+    expect(draftBlocker([tag])).toBe(WISE_ACCOUNT_REASON);
+    expect(draftBlocker([gone, tag])).toBe('#3 is not on Wise.');
+    expect(draftBlocker([uuidOnly])).toBe('has no Wise recipient ID saved');
+  });
+
   it('names who failed and why, in plain words for a Wise-account recipient', async () => {
     const { failedDraftLines } = await import('@/lib/wise/draft-error');
     const names: Record<string, string> = { a: 'Lea' };
