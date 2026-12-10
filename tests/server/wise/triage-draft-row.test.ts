@@ -14,7 +14,7 @@ describe('triageDraftRow (RP-09 — server-side double-draft guard)', () => {
   });
 
   it('SKIPS a row that already carries a Wise transfer id', () => {
-    // Two admins both see the row as undrafted and both hit "Pay via Wise API".
+    // Two admins both see the row as undrafted and both create a Wise API draft.
     // Without this, Wise holds two live transfers and the DB remembers only the
     // second — funding the batch pays the contractor twice.
     expect(triageDraftRow({ ...row, wise_transfer_id: '901234567' })).toEqual({

@@ -1,7 +1,7 @@
 'use client';
 
 /**
- * WisePayoutsPanel — "3 · Automatic Wise API draft" (port of legacy WisePayouts).
+ * WisePayoutsPanel — "3 · Wise API drafts (optional)" (port of legacy WisePayouts).
  *
  * Per-Wise-contractor row with an editable amount + recipient dropdown and an
  * include/exclude checkbox, then "Create Wise batch (N)" drafts them in one Wise

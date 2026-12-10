@@ -7,10 +7,11 @@
  * Wires the existing-but-uncalled pay actions into one screen so a locked batch
  * is actually payable from the app:
  *   - Pay list: channel pills (Wise/BPI/All), name-A→Z order, Print filtered view
- *   - Pay via Wise API   → wiseBatch (OWNER, drafts only — owner funds in Wise)
  *   - Check Wise status  → wiseStatus
  *   - 1 · Manual Wise batch file → buildWiseBatch (Wise-only, double-pay guard)
  *   - 2 · Individual payment files → buildIndividualPayments (all methods)
+ *   - 3 · Wise API drafts → WisePayoutsPanel, collapsed: an explicit choice,
+ *     never the default route and never one click (owner, 2026-12-10)
  *   - Mark all paid / unpaid → markPaid / markAllUnpaid
  */
 
@@ -42,7 +43,6 @@ import {
 } from '@/server/actions/payroll';
 import {
   type PeriodRecipientCheck,
-  wiseBatch,
   wiseStatus,
   wiseVerifyPeriodRecipients,
 } from '@/server/actions/wise';
@@ -117,7 +117,7 @@ export function ProcessPay({ period, companyId, initialPayments, isOwner, downlo
     () => (tab === 'all' ? payments : payments.filter((p) => channelOf(p.payoutMethod) === tab)),
     [payments, tab],
   );
-  // What Pay via Wise API, Mark all paid and both batch files act on: the
+  // What Mark all paid and both batch files act on: the
   // visible rows, narrowed further by any row selection.
   const scoped = useMemo(
     () => (selected.size ? shown.filter((p) => selected.has(p.paymentId)) : shown),
@@ -261,29 +261,6 @@ export function ProcessPay({ period, companyId, initialPayments, isOwner, downlo
         notify(r.error, { type: 'error', persistent: true });
         return;
       }
-      await refresh();
-    });
-  };
-
-  // ── Pay via Wise API (OWNER): create draft transfers for Wise rows w/o one ──
-  const payViaWise = () => {
-    const ids = wiseRows.filter((p) => !p.wiseTransferId).map((p) => p.paymentId);
-    if (ids.length === 0) {
-      notify('No Wise contractors are waiting for a draft transfer.', { type: 'warn' });
-      return;
-    }
-    startBusy(async () => {
-      const r = await wiseBatch(ids.map((id) => ({ paymentId: id })));
-      if (!r.ok) {
-        notify(r.error, { type: 'error', persistent: true });
-        return;
-      }
-      const drafted = r.data.results.filter((x) => x.transferId != null).length;
-      const failed = r.data.results.filter((x) => x.error != null).length;
-      notify(
-        `Created ${drafted} Wise draft(s)${failed ? `, ${failed} failed` : ''}. Review and fund them in Wise — this app never funds.`,
-        { type: failed ? 'error' : 'success', persistent: failed > 0 },
-      );
       await refresh();
     });
   };
@@ -502,17 +479,6 @@ export function ProcessPay({ period, companyId, initialPayments, isOwner, downlo
           >
             Print
           </button>
-          {isOwner && (
-            <button
-              type="button"
-              className="btn sm"
-              disabled={busy || wiseRows.length === 0}
-              onClick={payViaWise}
-              title={wiseRows.length === 0 ? 'No Wise contractors in this batch.' : ''}
-            >
-              Pay via Wise API{selected.size ? ` (${wiseRows.length} selected)` : ''}
-            </button>
-          )}
           <button type="button" className="btn ghost sm" disabled={busy} onClick={checkStatus}>
             Check Wise status
           </button>
@@ -839,12 +805,16 @@ export function ProcessPay({ period, companyId, initialPayments, isOwner, downlo
         {downloadNote('individual')}
       </div>
 
-      {/* 3 · Automatic Wise API draft — editable draft panel (drafts only). */}
-      <div className="card no-print">
-        <h3 style={{ margin: '0 0 4px' }}>3 · Automatic Wise API draft</h3>
-        <p className="sub">
-          Draft the Wise transfers directly via the API (drafts only — you fund in Wise). Edit
-          recipients and amounts per person, then create one batch.
+      {/* 3 · Wise API drafts — collapsed: the file above is the default route, and
+          a draft is only ever created by opening this and confirming a batch. */}
+      <details className="card no-print">
+        <summary style={{ cursor: 'pointer', fontWeight: 700 }}>
+          3 · Wise API drafts (optional — not the default)
+        </summary>
+        <p className="sub" style={{ marginTop: 8 }}>
+          Instead of the file above: draft the Wise transfers directly via the API (drafts only —
+          you fund in Wise). The API cannot draft someone paid to a Wise account. Tick who to draft,
+          edit recipients and amounts, then create one batch.
         </p>
         <WisePayoutsPanel
           periodEnd={period.periodEnd}
@@ -852,7 +822,7 @@ export function ProcessPay({ period, companyId, initialPayments, isOwner, downlo
           isOwner={isOwner}
           onDrafted={refresh}
         />
-      </div>
+      </details>
 
       {confirm === 'paid' && (
         <ConfirmDangerModal

@@ -81,6 +81,8 @@ describe('planCombinedBatch — one Wise batch across locked runs', () => {
     );
     // Drafted / paid would pay twice; held is withheld; BPI is not a Wise row.
     expect(plan.fileRows.map((p) => p.paymentId)).toEqual(['ok', 'lea', 'uuidonly']);
+    // The one with a draft is reported, so the owner knows why it is in neither route.
+    expect(plan.drafted).toBe(1);
   });
 
   it('draftBlocker: blocked only when NO saved recipient can take an API draft', async () => {

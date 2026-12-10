@@ -37,7 +37,7 @@ interface ProcessShellProps {
   /** Pending time entries in Time & Approval (legacy `prep.pending`). */
   pending: number;
   companyId: string;
-  /** wiseBatch is OWNER-gated; hide the combined-batch control for non-owners. */
+  /** wiseBatch is OWNER-gated; non-owners get the file route only. */
   isOwner: boolean;
 }
 
@@ -53,8 +53,8 @@ export const ProcessShell = ({
     <div className="card">
       <h2>Process payroll</h2>
       <p className="sub">
-        After a period is locked, pay people here. <b>Open &amp; pay</b> a locked period to create
-        Wise API drafts, download a payment file for non-Wise contractors, and mark people paid.{' '}
+        After a period is locked, pay people here. <b>Open &amp; pay</b> a locked period to download
+        the Wise import file, a payment file for non-Wise contractors, and mark people paid.{' '}
         <b>Contractors are paid in PHP.</b>
       </p>
 
@@ -161,7 +161,9 @@ export const ProcessShell = ({
               ))}
             </tbody>
           </table>
-          {isOwner && ready.length > 1 && <PayTogether periods={ready} companyId={companyId} />}
+          {ready.length > 1 && (
+            <PayTogether periods={ready} companyId={companyId} isOwner={isOwner} />
+          )}
         </div>
       )}
     </div>
