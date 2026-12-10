@@ -52,4 +52,21 @@ describe('planCombinedBatch — one Wise batch across locked runs', () => {
     expect(plan.items).toHaveLength(2);
     expect(plan.onSeveralRuns).toBe(1);
   });
+
+  it('names who failed and why, in plain words for a Wise-account recipient', async () => {
+    const { failedDraftLines } = await import('@/lib/wise/draft-error');
+    const names: Record<string, string> = { a: 'Lea' };
+    expect(
+      failedDraftLines(
+        [
+          { paymentId: 'ok' },
+          { paymentId: 'a', error: 'wisetag_unsupported' },
+          { paymentId: 'b', error: 'quote: boom' },
+        ],
+        (id) => names[id],
+      ),
+    ).toBe(
+      'Lea: is paid to a Wise account, which the API cannot draft — send it by hand in Wise; b: quote: boom',
+    );
+  });
 });

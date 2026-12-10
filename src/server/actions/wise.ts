@@ -247,6 +247,8 @@ export async function wiseBatch(
             amountPhp,
             recipientId: res?.recipientId ?? recipientId,
             ...(res?.failover ? { failover: true, chosenRecipientId: recipientId } : {}),
+            // Why a row failed — the toast is gone on reload, the audit row is not.
+            ...(res?.error ? { error: res.error.slice(0, 300) } : {}),
             netPhp: row?.net_php ?? null,
           };
         }),

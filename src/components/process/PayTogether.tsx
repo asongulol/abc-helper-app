@@ -16,6 +16,7 @@ import { useState } from 'react';
 import { useToast } from '@/components/ui/Toast';
 import type { ProcessPayment } from '@/db/queries/payroll';
 import { peso } from '@/lib/format';
+import { failedDraftLines } from '@/lib/wise/draft-error';
 import { getProcessPayments } from '@/server/actions/payroll';
 import { wiseBatch } from '@/server/actions/wise';
 import type { ReadyPeriod } from './ProcessShell';
@@ -29,6 +30,7 @@ export const planCombinedBatch = (payments: ProcessPayment[]) => {
   const rows = waiting.filter((r) => r.include && r.recipientId && Number(r.amount) > 0);
   return {
     items: rows.map((r) => ({ paymentId: r.paymentId })),
+    names: Object.fromEntries(rows.map((r) => [r.paymentId, r.name])),
     totalPhp: rows.reduce((s, r) => s + Number(r.amount), 0),
     leftOut: waiting.length - rows.length,
     notWise: unpaid.filter((p) => p.payoutMethod !== 'wise').length,
@@ -70,7 +72,7 @@ export function PayTogether({ periods, companyId }: { periods: ReadyPeriod[]; co
     }
   };
 
-  const create = async (items: Plan['items']) => {
+  const create = async ({ items, names }: Plan) => {
     setBusy(true);
     try {
       const latest = periods
@@ -85,7 +87,7 @@ export function PayTogether({ periods, companyId }: { periods: ReadyPeriod[]; co
       const drafted = r.data.results.filter((x) => x.transferId != null).length;
       const failed = r.data.results.filter((x) => x.error != null).length;
       notify(
-        `Created one Wise batch with ${drafted} draft transfer(s)${failed ? `, ${failed} failed` : ''}. No money has moved — review, complete, and FUND the batch in Wise (group ${r.data.batchGroupId}).`,
+        `Created one Wise batch with ${drafted} draft transfer(s)${failed ? `, ${failed} failed (${failedDraftLines(r.data.results, (id) => names[id])})` : ''}. No money has moved — review, complete, and FUND the batch in Wise (group ${r.data.batchGroupId}).`,
         { type: failed ? 'error' : 'success', persistent: failed > 0 },
       );
       setPlan(null);
@@ -119,7 +121,7 @@ export function PayTogether({ periods, companyId }: { periods: ReadyPeriod[]; co
         {plan.notWise > 0 &&
           ` ${plan.notWise} row(s) are not paid by Wise — they stay on each run's own pay list.`}
       </span>{' '}
-      <button type="button" className="btn sm" disabled={busy} onClick={() => create(plan.items)}>
+      <button type="button" className="btn sm" disabled={busy} onClick={() => create(plan)}>
         {busy ? 'Creating…' : `Create one Wise batch (${plan.items.length})`}
       </button>{' '}
       <button type="button" className="btn ghost sm" disabled={busy} onClick={() => setPlan(null)}>
