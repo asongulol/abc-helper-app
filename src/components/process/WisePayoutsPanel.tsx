@@ -39,7 +39,7 @@ type Row = {
   transferId: string | null;
 };
 
-const toRows = (payments: ProcessPayment[]): Row[] =>
+export const toRows = (payments: ProcessPayment[]): Row[] =>
   payments
     .filter((p) => p.payoutMethod === 'wise')
     .sort((a, b) => a.name.localeCompare(b.name))

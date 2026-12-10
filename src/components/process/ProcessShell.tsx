@@ -11,6 +11,7 @@
 
 import Link from 'next/link';
 import { OFF_CYCLE_LABEL } from '@/lib/payroll/batch-window';
+import { PayTogether } from './PayTogether';
 
 export interface ReadyPeriod {
   id: string;
@@ -35,9 +36,19 @@ interface ProcessShellProps {
   drafts: DraftRef[];
   /** Pending time entries in Time & Approval (legacy `prep.pending`). */
   pending: number;
+  companyId: string;
+  /** wiseBatch is OWNER-gated; hide the combined-batch control for non-owners. */
+  isOwner: boolean;
 }
 
-export const ProcessShell = ({ ready, paid, drafts, pending }: ProcessShellProps) => (
+export const ProcessShell = ({
+  ready,
+  paid,
+  drafts,
+  pending,
+  companyId,
+  isOwner,
+}: ProcessShellProps) => (
   <div>
     <div className="card">
       <h2>Process payroll</h2>
@@ -150,6 +161,7 @@ export const ProcessShell = ({ ready, paid, drafts, pending }: ProcessShellProps
               ))}
             </tbody>
           </table>
+          {isOwner && ready.length > 1 && <PayTogether periods={ready} companyId={companyId} />}
         </div>
       )}
     </div>
