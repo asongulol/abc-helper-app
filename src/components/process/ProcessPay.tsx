@@ -10,8 +10,10 @@
  *   - Check Wise status  → wiseStatus
  *   - 1 · Manual Wise batch file → buildWiseBatch (Wise-only, double-pay guard)
  *   - 2 · Individual payment files → buildIndividualPayments (all methods)
- *   - 3 · Wise API drafts → WisePayoutsPanel, collapsed: an explicit choice,
- *     never the default route and never one click (owner, 2026-12-10)
+ *   - Pay via Wise API   → wiseBatch (OWNER, drafts only), behind a confirm
+ *   - 3 · Wise API drafts → WisePayoutsPanel, collapsed
+ *     Both API routes are an explicit choice, never the default and never one
+ *     click (owner, 2026-12-10); the batch file is the default.
  *   - Mark all paid / unpaid → markPaid / markAllUnpaid
  */
 
@@ -43,6 +45,7 @@ import {
 } from '@/server/actions/payroll';
 import {
   type PeriodRecipientCheck,
+  wiseBatch,
   wiseStatus,
   wiseVerifyPeriodRecipients,
 } from '@/server/actions/wise';
@@ -265,6 +268,37 @@ export function ProcessPay({ period, companyId, initialPayments, isOwner, downlo
     });
   };
 
+  // ── Pay via Wise API (OWNER, opt-in): draft transfers for Wise rows w/o one ──
+  const payViaWise = () => {
+    const ids = wiseRows.filter((p) => !p.wiseTransferId).map((p) => p.paymentId);
+    if (ids.length === 0) {
+      notify('No Wise contractors are waiting for a draft transfer.', { type: 'warn' });
+      return;
+    }
+    // Never one click (owner, 2026-12-10): the file is the default route, so
+    // drafting through the API is confirmed every time.
+    if (
+      !window.confirm(
+        `Create ${ids.length} Wise API draft transfer(s)?\n\nThe Wise batch file (section 1) is the usual route. The API cannot draft someone paid to a Wise account. Drafts only — nothing is paid until you fund them in Wise.`,
+      )
+    )
+      return;
+    startBusy(async () => {
+      const r = await wiseBatch(ids.map((id) => ({ paymentId: id })));
+      if (!r.ok) {
+        notify(r.error, { type: 'error', persistent: true });
+        return;
+      }
+      const drafted = r.data.results.filter((x) => x.transferId != null).length;
+      const failed = r.data.results.filter((x) => x.error != null).length;
+      notify(
+        `Created ${drafted} Wise draft(s)${failed ? `, ${failed} failed` : ''}. Review and fund them in Wise — this app never funds.`,
+        { type: failed ? 'error' : 'success', persistent: failed > 0 },
+      );
+      await refresh();
+    });
+  };
+
   // ── Verify recipients with Wise BEFORE either batch route ──
   const verifyRecipients = () => {
     setVerifying(true);
@@ -479,6 +513,21 @@ export function ProcessPay({ period, companyId, initialPayments, isOwner, downlo
           >
             Print
           </button>
+          {isOwner && (
+            <button
+              type="button"
+              className="btn ghost sm"
+              disabled={busy || wiseRows.length === 0}
+              onClick={payViaWise}
+              title={
+                wiseRows.length === 0
+                  ? 'No Wise contractors in this batch.'
+                  : 'Optional. Asks before creating any draft — the Wise batch file below is the usual route.'
+              }
+            >
+              Pay via Wise API{selected.size ? ` (${wiseRows.length} selected)` : ''}…
+            </button>
+          )}
           <button type="button" className="btn ghost sm" disabled={busy} onClick={checkStatus}>
             Check Wise status
           </button>
