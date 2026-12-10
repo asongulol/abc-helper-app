@@ -46,6 +46,7 @@ import {
 import {
   type PeriodRecipientCheck,
   wiseBatch,
+  wiseCancelDrafts,
   wiseStatus,
   wiseVerifyPeriodRecipients,
 } from '@/server/actions/wise';
@@ -69,6 +70,12 @@ interface Props {
   isOwner: boolean;
   /** Newest payment-file download per kind, from audit_log; null = read failed. */
   downloads: PayfileDownload[] | null;
+  /**
+   * Several locked runs paid TOGETHER on this one screen (owner, 2026-12-10:
+   * "exactly the same as a regular payroll batch"). One line per payment, so
+   * someone on two runs has two lines. `period` then carries the combined span.
+   */
+  runs?: { id: string; label: string }[];
 }
 
 const channelOf = (m: string | null): Channel =>
@@ -78,7 +85,18 @@ const sumPhp = (rows: readonly { netPhp: number | null }[]): number =>
 /** Local calendar day (not UTC) — the default for "when did you send it". */
 const todayLocal = (): string => new Date().toLocaleDateString('en-CA');
 
-export function ProcessPay({ period, companyId, initialPayments, isOwner, downloads }: Props) {
+export function ProcessPay({
+  period,
+  companyId,
+  initialPayments,
+  isOwner,
+  downloads,
+  runs,
+}: Props) {
+  // Every per-run call below (reload, download record, recipient check, mark
+  // unpaid) goes run by run, so each run's own page and audit trail stay true.
+  const runIds = runs ? runs.map((r) => r.id) : [period.id];
+  const runKey = runIds.join('+');
   const { notify } = useToast();
   const [payments, setPayments] = useState(initialPayments);
   const [tab, setTab] = useState<Channel | 'all'>('all');
@@ -101,9 +119,15 @@ export function ProcessPay({ period, companyId, initialPayments, isOwner, downlo
   const [selected, setSelected] = useState<Set<string>>(new Set());
 
   const refresh = async () => {
-    const r = await getProcessPayments({ periodId: period.id, companyId });
+    const all: ProcessPayment[] = [];
+    let r = await getProcessPayments({ periodId: runIds[0] ?? period.id, companyId });
+    for (const id of runIds.slice(1)) {
+      if (!r.ok) break;
+      all.push(...r.data.payments);
+      r = await getProcessPayments({ periodId: id, companyId });
+    }
     if (r.ok) {
-      setPayments(r.data.payments);
+      setPayments([...all, ...r.data.payments]);
       return;
     }
     // A silently failed refresh leaves the table showing pre-action state — say
@@ -144,6 +168,7 @@ export function ProcessPay({ period, companyId, initialPayments, isOwner, downlo
         scoped
           .filter((p) => !p.holdReason)
           .map((p) => ({
+            payPeriodId: p.payPeriodId,
             name: p.name,
             email: p.workerEmail,
             netPhp: p.netPhp ?? 0,
@@ -186,7 +211,7 @@ export function ProcessPay({ period, companyId, initialPayments, isOwner, downlo
   // Export stamp, two sources: the legacy per-browser localStorage key (survives
   // a failed audit write) and the audit_log record (survives a different admin,
   // machine or cleared profile — RP-59). Newest of the two wins.
-  const stampKey = (kind: 'wise' | 'individual') => `payfile:${kind}:${period.id}`;
+  const stampKey = (kind: 'wise' | 'individual') => `payfile:${kind}:${runKey}`;
   const localStamp = (kind: 'wise' | 'individual'): string | null => {
     try {
       return window.localStorage.getItem(stampKey(kind));
@@ -206,7 +231,10 @@ export function ProcessPay({ period, companyId, initialPayments, isOwner, downlo
   const who = (d: PayfileDownload) =>
     d.byOther ? (d.actor ?? 'Another admin') : d.actor ? 'You' : 'You (this browser)';
 
-  const noteDownload = (kind: 'wise' | 'individual', rows: number, totalPhp: number) => {
+  const noteDownload = (
+    kind: 'wise' | 'individual',
+    rows: readonly { payPeriodId: string; netPhp: number | null }[],
+  ) => {
     try {
       window.localStorage.setItem(stampKey(kind), new Date().toISOString());
     } catch {
@@ -217,7 +245,17 @@ export function ProcessPay({ period, companyId, initialPayments, isOwner, downlo
       ...(prev ?? []).filter((d) => d.kind !== kind),
     ]);
     // Best-effort, like every other logEvent call — never block the download.
-    void logPayfileDownload({ periodId: period.id, companyId, kind, rows, totalPhp });
+    for (const id of runIds) {
+      const mine = rows.filter((r) => r.payPeriodId === id);
+      if (mine.length > 0)
+        void logPayfileDownload({
+          periodId: id,
+          companyId,
+          kind,
+          rows: mine.length,
+          totalPhp: sumPhp(mine),
+        });
+    }
   };
 
   const downloadNote = (kind: 'wise' | 'individual') => {
@@ -239,10 +277,12 @@ export function ProcessPay({ period, companyId, initialPayments, isOwner, downlo
     );
   };
 
-  const title =
-    period.kind === 'off_cycle'
+  const title = runs
+    ? `${runs.length} runs together (${runs.map((r) => r.label).join(' + ')})`
+    : period.kind === 'off_cycle'
       ? OFF_CYCLE_LABEL[period.runType ?? 'standard']
       : `${period.periodStart} → ${period.periodEnd}`;
+  const runLabel = (id: string) => runs?.find((r) => r.id === id)?.label ?? '';
 
   // ── Via: change the channel on a row, before or after it's sent ──
   // ponytail: window.prompt for the "other" text; an inline input if it grates.
@@ -299,10 +339,55 @@ export function ProcessPay({ period, companyId, initialPayments, isOwner, downlo
     });
   };
 
+  // ── Cancel unfunded API drafts (OWNER), so those rows can go on the file ──
+  const draftedUnpaid = scoped.filter(
+    (p) => p.payoutMethod === 'wise' && p.wiseTransferId && !p.paidAt,
+  );
+  const cancelDrafts = () => {
+    if (
+      !window.confirm(
+        `Cancel ${draftedUnpaid.length} unfunded draft transfer(s) in Wise?\n\nThey have never held money, so nothing moves. Any draft you already funded is left alone. Afterwards these people are back on the Wise batch file.`,
+      )
+    )
+      return;
+    startBusy(async () => {
+      const r = await wiseCancelDrafts(draftedUnpaid.map((p) => p.paymentId));
+      if (!r.ok) {
+        notify(r.error, { type: 'error', persistent: true });
+        return;
+      }
+      const kept = r.data.filter((x) => x.error);
+      notify(
+        `Cancelled ${r.data.length - kept.length} draft(s) in Wise.${
+          kept.length
+            ? ` ${kept.length} NOT cancelled: ${kept
+                .map(
+                  (x) =>
+                    `${draftedUnpaid.find((p) => p.paymentId === x.paymentId)?.name ?? x.paymentId} (${x.error})`,
+                )
+                .join('; ')}.`
+            : ''
+        }`,
+        { type: kept.length ? 'error' : 'success', persistent: kept.length > 0 },
+      );
+      await refresh();
+    });
+  };
+
   // ── Verify recipients with Wise BEFORE either batch route ──
   const verifyRecipients = () => {
     setVerifying(true);
-    void wiseVerifyPeriodRecipients(period.id).then((r) => {
+    void (async () => {
+      // One answer per contractor, even when they are on several of the runs.
+      const byWorker = new Map<string, PeriodRecipientCheck>();
+      for (const id of runIds) {
+        const one = await wiseVerifyPeriodRecipients(id);
+        if (!one.ok) return one;
+        for (const w of one.data) byWorker.set(w.workerId, w);
+      }
+      const data = [...byWorker.values()].sort((a, b) => a.name.localeCompare(b.name));
+      return { ok: true as const, data };
+    })().then((r) => {
       setVerifying(false);
       if (!r.ok) {
         notify(r.error, { type: 'error' });
@@ -385,7 +470,7 @@ export function ProcessPay({ period, companyId, initialPayments, isOwner, downlo
       return;
     }
     downloadCsv(csv, filename);
-    noteDownload('wise', included.length, sumPhp(included));
+    noteDownload('wise', included);
   };
 
   // ── 2 · Individual payment files (per-contractor breakdown, every method) ──
@@ -410,7 +495,7 @@ export function ProcessPay({ period, companyId, initialPayments, isOwner, downlo
       return;
     }
     downloadCsv(csv, filename);
-    noteDownload('individual', scoped.length, sumPhp(scoped));
+    noteDownload('individual', scoped);
   };
 
   // ── Mark all paid / unpaid ──
@@ -428,13 +513,18 @@ export function ProcessPay({ period, companyId, initialPayments, isOwner, downlo
 
   const doMarkUnpaid = () =>
     startBusy(async () => {
-      const r = await markAllUnpaid({ companyId, periodId: period.id });
       setConfirm(null);
-      if (!r.ok) {
-        notify(r.error, { type: 'error', persistent: true });
-        return;
+      let marked = 0;
+      for (const id of runIds) {
+        const r = await markAllUnpaid({ companyId, periodId: id });
+        if (!r.ok) {
+          notify(r.error, { type: 'error', persistent: true });
+          await refresh();
+          return;
+        }
+        marked += r.data.markedCount;
       }
-      notify(`Marked ${r.data.markedCount} contractor(s) unpaid.`, { type: 'success' });
+      notify(`Marked ${marked} contractor(s) unpaid.`, { type: 'success' });
       await refresh();
     });
 
@@ -528,6 +618,17 @@ export function ProcessPay({ period, companyId, initialPayments, isOwner, downlo
               Pay via Wise API{selected.size ? ` (${wiseRows.length} selected)` : ''}…
             </button>
           )}
+          {isOwner && draftedUnpaid.length > 0 && (
+            <button
+              type="button"
+              className="btn ghost sm"
+              disabled={busy}
+              onClick={cancelDrafts}
+              title="Cancels each unfunded draft in Wise and frees its row, so it goes on the Wise batch file. A funded draft is left alone."
+            >
+              Cancel {draftedUnpaid.length} Wise draft(s)…
+            </button>
+          )}
           <button type="button" className="btn ghost sm" disabled={busy} onClick={checkStatus}>
             Check Wise status
           </button>
@@ -581,6 +682,7 @@ export function ProcessPay({ period, companyId, initialPayments, isOwner, downlo
                     />
                   </th>
                   <th scope="col">Contractor</th>
+                  {runs && <th scope="col">Run</th>}
                   <th scope="col">Net ₱</th>
                   <th scope="col">Via</th>
                   <th scope="col">Status</th>
@@ -600,6 +702,7 @@ export function ProcessPay({ period, companyId, initialPayments, isOwner, downlo
                       />
                     </td>
                     <td className="card-title">{p.name}</td>
+                    {runs && <td data-label="Run">{runLabel(p.payPeriodId)}</td>}
                     <td data-label="Net ₱">{peso(p.netPhp)}</td>
                     <td data-label="Via">
                       <select
@@ -808,14 +911,10 @@ export function ProcessPay({ period, companyId, initialPayments, isOwner, downlo
         )}
         <div className="row" style={{ alignItems: 'flex-end', gap: 12, marginBottom: 8 }}>
           <div className="field" style={{ margin: 0 }}>
-            <label htmlFor={`${period.id}-src`} style={{ fontSize: 12 }}>
+            <label htmlFor={`${runKey}-src`} style={{ fontSize: 12 }}>
               Source currency
             </label>
-            <select
-              id={`${period.id}-src`}
-              value={srcCcy}
-              onChange={(e) => setSrcCcy(e.target.value)}
-            >
+            <select id={`${runKey}-src`} value={srcCcy} onChange={(e) => setSrcCcy(e.target.value)}>
               <option value="USD">USD</option>
               <option value="PHP">PHP</option>
             </select>

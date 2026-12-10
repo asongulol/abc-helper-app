@@ -1882,6 +1882,8 @@ export const deleteOffCycleItemsForStatements = async (
 
 export type ProcessPayment = {
   paymentId: string;
+  /** The run this payment belongs to — several runs can share one pay screen. */
+  payPeriodId: string;
   workerId: string;
   name: string;
   netPhp: number | null;
@@ -1911,13 +1913,14 @@ export const fetchProcessPayments = async (
   const { data, error } = await db
     .from('payments')
     .select(
-      'id, worker_id, net_php, payout_method, payout_method_other, status, paid_at, wise_transfer_id, wise_locked_at, hold_reason, hold_lifted_at, workers(first_name, middle_name, last_name, status, email, wise_recipient_uuid, wise_recipient_id, wise_recipients)',
+      'id, pay_period_id, worker_id, net_php, payout_method, payout_method_other, status, paid_at, wise_transfer_id, wise_locked_at, hold_reason, hold_lifted_at, workers(first_name, middle_name, last_name, status, email, wise_recipient_uuid, wise_recipient_id, wise_recipients)',
     )
     .eq('pay_period_id', payPeriodId)
     .order('worker_id');
   if (error) throw new Error(`process payments: ${error.message}`);
   return (data ?? []).map((p) => ({
     paymentId: p.id,
+    payPeriodId: p.pay_period_id,
     workerId: p.worker_id,
     name: [p.workers?.first_name, p.workers?.middle_name, p.workers?.last_name]
       .filter(Boolean)
