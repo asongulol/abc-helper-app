@@ -24,6 +24,7 @@ import { useToast } from '@/components/ui/Toast';
 import type { ProcessPayment } from '@/db/queries/payroll';
 import { peso } from '@/lib/format';
 import { downloadCsv } from '@/lib/payroll/bank-export';
+import { OFF_CYCLE_LABEL } from '@/lib/payroll/batch-window';
 import { buildWiseBatch } from '@/lib/payroll/wise-batch';
 import { draftBlocker, WISE_ACCOUNT_REASON } from '@/lib/wise/draft-error';
 import { logPayfileDownload } from '@/server/actions/audit';
@@ -63,6 +64,50 @@ export const planCombinedBatch = (
     notWise: unpaid.filter((p) => p.payoutMethod !== 'wise').length,
     onSeveralRuns: rows.length - new Set(rows.map((r) => r.workerId)).size,
   };
+};
+
+/**
+ * The combined runs read as ONE pay list: one line per contractor, their amount
+ * on each run, the total, and where that money stands. Paid rows are kept — a
+ * single run's pay list shows them too.
+ */
+export const summarizeCombined = (payments: ProcessPayment[], runOf: Record<string, string>) => {
+  const rows = new Map<
+    string,
+    {
+      workerId: string;
+      name: string;
+      via: string;
+      byRun: Record<string, number>;
+      total: number;
+      states: Set<'paid' | 'held' | 'drafted' | 'waiting'>;
+    }
+  >();
+  for (const p of payments) {
+    const row = rows.get(p.workerId) ?? {
+      workerId: p.workerId,
+      name: p.name,
+      via: p.payoutMethod ?? '—',
+      byRun: {},
+      total: 0,
+      states: new Set(),
+    };
+    const run = runOf[p.paymentId] ?? '';
+    row.byRun[run] = (row.byRun[run] ?? 0) + (p.netPhp ?? 0);
+    row.total += p.netPhp ?? 0;
+    row.states.add(
+      p.paidAt ? 'paid' : p.holdReason ? 'held' : p.wiseTransferId ? 'drafted' : 'waiting',
+    );
+    rows.set(p.workerId, row);
+  }
+  return [...rows.values()]
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .map(({ states, ...r }) => ({
+      ...r,
+      // One word when every payment agrees; otherwise say so — never round a
+      // half-paid person up to "paid".
+      status: states.size === 1 ? ([...states][0] as string) : [...states].sort().join(' + '),
+    }));
 };
 
 const sumNet = (rows: readonly { netPhp: number }[]) => rows.reduce((s, r) => s + r.netPhp, 0);
@@ -419,128 +464,196 @@ export function PayTogether({
   const blockedIds = plan.blocked.map((b) => b.paymentId);
   const fileAll = fileFor(plan);
   const fileLeftOut = fileFor(plan, blockedIds);
+  const summary = summarizeCombined(plan.payments, plan.runOf);
+  const grand = summary.reduce((t, r) => t + r.total, 0);
+  const runLabel = (p: ReadyPeriod) =>
+    p.kind === 'off_cycle'
+      ? OFF_CYCLE_LABEL[p.runType ?? 'standard']
+      : `${p.periodStart} → ${p.periodEnd}`;
 
   return (
-    <div className="banner" style={{ marginTop: 12 }}>
-      <div>
-        <span>
-          <b>
-            {fileAll.included.length} Wise payment(s) · {peso(sumNet(fileAll.included))}
-          </b>{' '}
-          waiting across {periods.length} runs. Download one file, upload it in Wise → Batch
-          payments, and fund it there.
-          {fileAll.dropped.length > 0 &&
-            ` NOT in the file: ${fileAll.dropped.map((d) => `${d.name} (${d.reason})`).join('; ')}.`}
-          {plan.drafted.length > 0 &&
-            ` ${plan.drafted.length} more already have a Wise draft transfer and are NOT in the file — fund those drafts in Wise, or cancel them to put everyone in one file.`}
-          {plan.notWise > 0 &&
-            ` ${plan.notWise} row(s) are not paid by Wise — they stay on each run's own pay list.`}
-        </span>
-        <div style={{ marginTop: 8 }}>
-          <button
-            type="button"
-            className="btn sm"
-            disabled={busy || fileAll.included.length === 0}
-            onClick={() => downloadFile(plan)}
-            title="Every Wise contractor still waiting on these runs, keyed by recipient UUID."
-          >
-            Download Wise import file ({fileAll.included.length})
-          </button>{' '}
-          <label className="muted" style={{ fontSize: 12 }}>
-            Funded from{' '}
-            <select
-              value={srcCcy}
-              onChange={(e) => setSrcCcy(e.target.value)}
-              style={{ padding: '2px 4px', fontSize: 12 }}
-            >
-              <option value="USD">USD</option>
-              <option value="PHP">PHP</option>
-            </select>
-          </label>{' '}
-          <button
-            type="button"
-            className="btn ghost sm"
-            disabled={busy}
-            onClick={() => setPlan(null)}
-          >
-            Cancel
-          </button>
-        </div>
-        {isOwner && plan.drafted.length > 0 && (
-          <p style={{ margin: '8px 0 0', fontWeight: 400 }}>
-            <button
-              type="button"
-              className="btn ghost sm"
-              disabled={busy}
-              onClick={() => cancelDrafts(plan)}
-              title="Cancels each unfunded draft in Wise and frees its row, so it joins the import file. A funded draft is left alone."
-            >
-              {busy
-                ? 'Working…'
-                : `Cancel the ${plan.drafted.length} Wise draft(s) — put everyone in one file`}
-            </button>
-          </p>
-        )}
-        {/* The API route: owner-only, and only when asked for. */}
-        {isOwner && !viaApi && plan.items.length > 0 && (
-          <p style={{ margin: '8px 0 0', fontWeight: 400 }}>
-            <button
-              type="button"
-              className="btn ghost sm"
-              disabled={busy}
-              onClick={() => openApi(plan)}
-              title="Checks the saved recipients with Wise, then shows what would be drafted. Nothing is created until you confirm."
-            >
-              {busy ? 'Checking with Wise…' : 'Use Wise API drafts instead…'}
-            </button>
-          </p>
-        )}
-        {viaApi && (
-          <div style={{ marginTop: 8, fontWeight: 400 }}>
+    <>
+      <div className="banner" style={{ marginTop: 12 }}>
+        <div>
+          <span>
             <b>
-              Wise API drafts: {plan.items.length} transfer(s) · {peso(plan.totalPhp)}
+              {fileAll.included.length} Wise payment(s) · {peso(sumNet(fileAll.included))}
             </b>{' '}
-            in one Wise batch. Drafts only — you fund it in Wise.
-            {plan.blocked.length > 0 && (
-              <>
-                {' '}
-                <b>{plan.blocked.length} left out — Wise cannot draft them:</b>{' '}
-                {plan.blocked.map((b, i) => (
-                  <span key={b.paymentId}>
-                    {i > 0 && '; '}
-                    <Link href={`/process?period=${plan.runOf[b.paymentId]}`}>{b.name}</Link>{' '}
-                    {b.reason.replace(/\.$/, '')}
-                  </span>
-                ))}
-                .
-              </>
-            )}
-            {plan.onSeveralRuns > 0 &&
-              ` ${plan.onSeveralRuns} transfer(s) go to someone already in this batch (one per run).`}
-            {plan.leftOut > 0 &&
-              ` ${plan.leftOut} Wise row(s) left out (held or no recipient ID) — open that run to fix.`}{' '}
+            waiting across {periods.length} runs. Download one file, upload it in Wise → Batch
+            payments, and fund it there.
+            {fileAll.dropped.length > 0 &&
+              ` NOT in the file: ${fileAll.dropped.map((d) => `${d.name} (${d.reason})`).join('; ')}.`}
+            {plan.drafted.length > 0 &&
+              ` ${plan.drafted.length} more already have a Wise draft transfer and are NOT in the file — fund those drafts in Wise, or cancel them to put everyone in one file.`}
+            {plan.notWise > 0 &&
+              ` ${plan.notWise} row(s) are not paid by Wise — they stay on each run's own pay list.`}
+          </span>
+          <div style={{ marginTop: 8 }}>
+            <button
+              type="button"
+              className="btn sm"
+              disabled={busy || fileAll.included.length === 0}
+              onClick={() => downloadFile(plan)}
+              title="Every Wise contractor still waiting on these runs, keyed by recipient UUID."
+            >
+              Download Wise import file ({fileAll.included.length})
+            </button>{' '}
+            <label className="muted" style={{ fontSize: 12 }}>
+              Funded from{' '}
+              <select
+                value={srcCcy}
+                onChange={(e) => setSrcCcy(e.target.value)}
+                style={{ padding: '2px 4px', fontSize: 12 }}
+              >
+                <option value="USD">USD</option>
+                <option value="PHP">PHP</option>
+              </select>
+            </label>{' '}
             <button
               type="button"
               className="btn ghost sm"
-              disabled={busy || plan.items.length === 0}
-              onClick={() => create(plan)}
+              disabled={busy}
+              onClick={() => setPlan(null)}
             >
-              {busy ? 'Creating…' : `Create ${plan.items.length} Wise API draft(s)`}
-            </button>{' '}
-            {fileLeftOut.included.length > 0 && plan.items.length > 0 && (
+              Cancel
+            </button>
+          </div>
+          {isOwner && plan.drafted.length > 0 && (
+            <p style={{ margin: '8px 0 0', fontWeight: 400 }}>
               <button
                 type="button"
                 className="btn ghost sm"
                 disabled={busy}
-                onClick={() => downloadFile(plan, blockedIds)}
-                title="Only the people the API cannot draft — use it alongside the API drafts for everyone else."
+                onClick={() => cancelDrafts(plan)}
+                title="Cancels each unfunded draft in Wise and frees its row, so it joins the import file. A funded draft is left alone."
               >
-                File for the {fileLeftOut.included.length} left out only
+                {busy
+                  ? 'Working…'
+                  : `Cancel the ${plan.drafted.length} Wise draft(s) — put everyone in one file`}
               </button>
-            )}
-          </div>
-        )}
+            </p>
+          )}
+          {/* The API route: owner-only, and only when asked for. */}
+          {isOwner && !viaApi && plan.items.length > 0 && (
+            <p style={{ margin: '8px 0 0', fontWeight: 400 }}>
+              <button
+                type="button"
+                className="btn ghost sm"
+                disabled={busy}
+                onClick={() => openApi(plan)}
+                title="Checks the saved recipients with Wise, then shows what would be drafted. Nothing is created until you confirm."
+              >
+                {busy ? 'Checking with Wise…' : 'Use Wise API drafts instead…'}
+              </button>
+            </p>
+          )}
+          {viaApi && (
+            <div style={{ marginTop: 8, fontWeight: 400 }}>
+              <b>
+                Wise API drafts: {plan.items.length} transfer(s) · {peso(plan.totalPhp)}
+              </b>{' '}
+              in one Wise batch. Drafts only — you fund it in Wise.
+              {plan.blocked.length > 0 && (
+                <>
+                  {' '}
+                  <b>{plan.blocked.length} left out — Wise cannot draft them:</b>{' '}
+                  {plan.blocked.map((b, i) => (
+                    <span key={b.paymentId}>
+                      {i > 0 && '; '}
+                      <Link href={`/process?period=${plan.runOf[b.paymentId]}`}>{b.name}</Link>{' '}
+                      {b.reason.replace(/\.$/, '')}
+                    </span>
+                  ))}
+                  .
+                </>
+              )}
+              {plan.onSeveralRuns > 0 &&
+                ` ${plan.onSeveralRuns} transfer(s) go to someone already in this batch (one per run).`}
+              {plan.leftOut > 0 &&
+                ` ${plan.leftOut} Wise row(s) left out (held or no recipient ID) — open that run to fix.`}{' '}
+              <button
+                type="button"
+                className="btn ghost sm"
+                disabled={busy || plan.items.length === 0}
+                onClick={() => create(plan)}
+              >
+                {busy ? 'Creating…' : `Create ${plan.items.length} Wise API draft(s)`}
+              </button>{' '}
+              {fileLeftOut.included.length > 0 && plan.items.length > 0 && (
+                <button
+                  type="button"
+                  className="btn ghost sm"
+                  disabled={busy}
+                  onClick={() => downloadFile(plan, blockedIds)}
+                  title="Only the people the API cannot draft — use it alongside the API drafts for everyone else."
+                >
+                  File for the {fileLeftOut.included.length} left out only
+                </button>
+              )}
+            </div>
+          )}
+        </div>
       </div>
-    </div>
+      {/* The runs as ONE pay list — what a single run's own page would show. */}
+      <h3 style={{ margin: '4px 0' }}>Combined pay list — {periods.length} runs</h3>
+      <p className="sub" style={{ marginTop: 0 }}>
+        {summary.length} contractor(s) · {plan.payments.length} payment(s) — total{' '}
+        <b>{peso(grand)}</b>. Contractors are paid in PHP.
+      </p>
+      <div className="table-scroll">
+        <table aria-label="Combined pay list">
+          <thead>
+            <tr>
+              <th scope="col">Contractor</th>
+              <th scope="col">Via</th>
+              {periods.map((p) => (
+                <th scope="col" key={p.id} style={{ textAlign: 'right' }}>
+                  {runLabel(p)}
+                </th>
+              ))}
+              <th scope="col" style={{ textAlign: 'right' }}>
+                Total
+              </th>
+              <th scope="col">Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            {summary.map((r) => (
+              <tr key={r.workerId}>
+                <td className="card-title">
+                  <Link href={`/contractors/${r.workerId}`}>{r.name}</Link>
+                </td>
+                <td data-label="Via">{r.via}</td>
+                {periods.map((p) => (
+                  <td key={p.id} data-label={runLabel(p)} style={{ textAlign: 'right' }}>
+                    {r.byRun[p.id] == null ? '—' : peso(r.byRun[p.id] ?? 0)}
+                  </td>
+                ))}
+                <td data-label="Total" style={{ textAlign: 'right' }}>
+                  <b>{peso(r.total)}</b>
+                </td>
+                <td data-label="Status">{r.status}</td>
+              </tr>
+            ))}
+          </tbody>
+          <tfoot>
+            <tr>
+              <th scope="row" colSpan={2}>
+                Total
+              </th>
+              {periods.map((p) => (
+                <td key={p.id} style={{ textAlign: 'right' }}>
+                  <b>{peso(summary.reduce((t, r) => t + (r.byRun[p.id] ?? 0), 0))}</b>
+                </td>
+              ))}
+              <td style={{ textAlign: 'right' }}>
+                <b>{peso(grand)}</b>
+              </td>
+              <td />
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+    </>
   );
 }
