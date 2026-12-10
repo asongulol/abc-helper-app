@@ -17,6 +17,33 @@ export function classifyDraftError(prefix: string, e: unknown): string {
   return isRecipientReject ? 'wisetag_unsupported' : prefix + s;
 }
 
+export const WISE_ACCOUNT_REASON =
+  'is paid to a Wise account, which the API cannot draft — send it by hand in Wise';
+
+/**
+ * Why an API draft cannot land for a contractor, read from the Wise pre-check
+ * of their saved recipients — null when at least one can take it. Only entries
+ * with a numeric id are draft candidates (see draftCandidates).
+ *
+ * ponytail: treats EVERY Wise-account contact as undraftable. Wise rejects them
+ * "usually", not provably always; one that would have drafted is merely left to
+ * its run's own pay list, where the draft is still attempted.
+ */
+export const draftBlocker = (
+  checks: readonly {
+    id: number | null;
+    status: string;
+    wiseAccount: boolean;
+    detail: string;
+  }[],
+): string | null => {
+  const tryable = checks.filter((c) => c.id != null);
+  if (tryable.some((c) => c.status === 'ok' && !c.wiseAccount)) return null;
+  const first = tryable[0];
+  if (!first) return 'has no Wise recipient ID saved';
+  return first.wiseAccount ? WISE_ACCOUNT_REASON : first.detail;
+};
+
 /**
  * "Name: why" for each failed row of a draft batch — the toast said only
  * "2 failed", leaving the owner to hunt for who and why (2026-12-10).
@@ -31,9 +58,7 @@ export const failedDraftLines = (
         ? []
         : [
             `${nameOf(r.paymentId) ?? r.paymentId}: ${
-              r.error === 'wisetag_unsupported'
-                ? 'is paid to a Wise account, which the API cannot draft — send it by hand in Wise'
-                : r.error.slice(0, 200)
+              r.error === 'wisetag_unsupported' ? WISE_ACCOUNT_REASON : r.error.slice(0, 200)
             }`,
           ],
     )

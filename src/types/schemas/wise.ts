@@ -36,6 +36,9 @@ export const WiseBatchSchema = z.object({
   items: z.array(WiseBatchItemSchema).min(1, 'at least one item required').max(500),
   /** Optional display name for the Wise batch group. */
   name: z.string().min(1).max(200).optional(),
+  /** Retry: draft into this existing Wise batch group. It goes into the request
+   *  PATH, so it must be a UUID and nothing else. */
+  batchGroupId: uuid('batchGroupId must be a UUID').optional(),
 });
 export type WiseBatchInput = z.infer<typeof WiseBatchSchema>;
 

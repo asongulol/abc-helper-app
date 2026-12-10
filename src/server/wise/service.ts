@@ -214,6 +214,8 @@ export async function serviceBatch(
   items: WiseBatchItem[],
   name?: string,
   api: WiseApi = realWiseApi,
+  /** Draft into this EXISTING group (a retry of rows that failed) instead of a new one. */
+  batchGroupId?: string,
 ): Promise<ServiceBatchResult> {
   const profileId = await api.getBusinessProfileId();
   const overrides = new Map(items.map((i) => [i.paymentId, i]));
@@ -226,11 +228,15 @@ export async function serviceBatch(
   if (eligible.length === 0)
     throw new Error('No eligible payments (already drafted, or missing recipient or amount)');
 
-  // 1. Create the batch group.
-  const group = await api.createBatchGroup(
-    profileId,
-    name ?? `Payroll ${new Date().toISOString().slice(0, 10)}`,
-  );
+  // 1. Create the batch group — or reuse the one a retry names, so the owner
+  //    still funds ONE batch. Wise refuses a group that is not this profile's or
+  //    is already completed; that surfaces as each row's own error.
+  const group = batchGroupId
+    ? { id: batchGroupId }
+    : await api.createBatchGroup(
+        profileId,
+        name ?? `Payroll ${new Date().toISOString().slice(0, 10)}`,
+      );
 
   const results: DraftOneResult[] = [];
 
@@ -891,6 +897,9 @@ export interface RecipientCheck {
   /** ok = Wise resolves it; missing/inactive = the API draft WILL fail here;
    *  unverified = a UUID-only bank recipient, which the API can't list. */
   status: 'ok' | 'missing' | 'inactive' | 'unverified';
+  /** A Wise-account (Wisetag / balance) contact: fine for the batch FILE, but
+   *  the API draft is rejected at it (`wisetag_unsupported`). */
+  wiseAccount: boolean;
   wiseName: string | null;
   detail: string;
 }
@@ -915,7 +924,13 @@ export async function serviceVerifyRecipients(
       : [];
   return Promise.all(
     entries.map(async (e): Promise<RecipientCheck> => {
-      const base = { key: e.uuid ?? String(e.id), label: e.label, id: e.id, uuid: e.uuid };
+      const base = {
+        key: e.uuid ?? String(e.id),
+        label: e.label,
+        id: e.id,
+        uuid: e.uuid,
+        wiseAccount: false,
+      };
       const contact = contacts.find(
         (c) => (e.uuid != null && c.uuid === e.uuid) || (e.id != null && c.recipientId === e.id),
       );
@@ -923,6 +938,7 @@ export async function serviceVerifyRecipients(
         return {
           ...base,
           status: 'ok',
+          wiseAccount: true,
           wiseName: contact.name,
           detail: e.uuid ? 'Wisetag contact' : `Wisetag contact (UUID ${contact.uuid} not saved)`,
         };
