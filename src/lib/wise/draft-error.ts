@@ -16,3 +16,25 @@ export function classifyDraftError(prefix: string, e: unknown): string {
     /→ (?:422|403):/.test(s) && /target.?account|recipient|not.*(?:bank|active)|balance/i.test(s);
   return isRecipientReject ? 'wisetag_unsupported' : prefix + s;
 }
+
+/**
+ * "Name: why" for each failed row of a draft batch — the toast said only
+ * "2 failed", leaving the owner to hunt for who and why (2026-12-10).
+ */
+export const failedDraftLines = (
+  results: readonly { paymentId: string; error?: string }[],
+  nameOf: (paymentId: string) => string | undefined,
+): string =>
+  results
+    .flatMap((r) =>
+      r.error == null
+        ? []
+        : [
+            `${nameOf(r.paymentId) ?? r.paymentId}: ${
+              r.error === 'wisetag_unsupported'
+                ? 'is paid to a Wise account, which the API cannot draft — send it by hand in Wise'
+                : r.error.slice(0, 200)
+            }`,
+          ],
+    )
+    .join('; ');

@@ -16,6 +16,7 @@ import { Badge } from '@/components/ui/Badge';
 import { useToast } from '@/components/ui/Toast';
 import type { ProcessPayment } from '@/db/queries/payroll';
 import { peso } from '@/lib/format';
+import { failedDraftLines } from '@/lib/wise/draft-error';
 import type { WiseRecipientEntry } from '@/lib/wise/recipients';
 import { wiseBatch } from '@/server/actions/wise';
 
@@ -119,7 +120,7 @@ export function WisePayoutsPanel({
       const failed = r.data.results.filter((x) => x.error != null).length;
       const failover = r.data.results.filter((x) => x.failover).length;
       notify(
-        `Created a Wise batch with ${drafted} draft transfer(s)${failed ? `, ${failed} failed` : ''}${
+        `Created a Wise batch with ${drafted} draft transfer(s)${failed ? `, ${failed} failed (${failedDraftLines(r.data.results, (id) => rows.find((x) => x.paymentId === id)?.name)})` : ''}${
           failover ? `, ${failover} on a failover recipient (Wise rejected the default)` : ''
         }. No money has moved — review, complete, and FUND the batch in Wise (group ${r.data.batchGroupId}).`,
         { type: failed ? 'error' : 'success', persistent: failed > 0 || failover > 0 },
