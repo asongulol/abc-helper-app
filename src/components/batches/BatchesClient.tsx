@@ -24,6 +24,7 @@ import { Spinner } from '@/components/ui/Spinner';
 import { useToast } from '@/components/ui/Toast';
 import type { PeriodSummaryRow } from '@/db/queries/payroll';
 import { matchSummary } from '@/lib/wise/match-summary';
+import { type LinkPicks, pickAll, togglePick } from '@/lib/wise/pick-links';
 import {
   getReconcileOverview,
   type ReconcileOverview,
@@ -93,6 +94,8 @@ export const BatchesClient = ({
   const [unlinkFor, setUnlinkFor] = useState<PeriodMatchRow | null>(null);
   /** The row whose still-live Wise draft is being cancelled (modal target). */
   const [cancelFor, setCancelFor] = useState<PeriodMatchRow | null>(null);
+  /** Suggestions ticked for "Link selected": payment id → transfer id. */
+  const [picks, setPicks] = useState<LinkPicks>({});
   /** Raw "link this exact transfer" input, per payment: id + why. */
   const [byId, setById] = useState<Record<string, { transferId: string; reason: string }>>({});
   /** The row whose variance is being attributed, and to what. */
@@ -108,6 +111,7 @@ export const BatchesClient = ({
     async (id: string) => {
       setPeriodId(id);
       setRows([]);
+      setPicks({});
       if (!id) return;
       setRowsBusy(true);
       try {
@@ -170,6 +174,9 @@ export const BatchesClient = ({
         ? ovPeriods
         : ovPeriods.slice(0, 5);
   const selected = ovPeriods.find((p) => p.id === periodId) ?? null;
+  const allPicks = pickAll(rows);
+  const allCount = Object.keys(allPicks).length;
+  const pickCount = Object.keys(picks).length;
 
   // Backfill missing wise_transfer_ids for the selected period (recipient +
   // amount + payment-date match; windows around paid_at when set).
@@ -206,6 +213,42 @@ export const BatchesClient = ({
             ? ` Wise sent ₱${res.data.wiseAmount.toLocaleString()} against ₱${res.data.dbAmount.toLocaleString()} here — the payroll amount is unchanged.`
             : ''),
         { type: off ? 'warn' : 'success' },
+      );
+      await Promise.all([openPeriod(periodId), load()]);
+    } finally {
+      setLinking('');
+    }
+  };
+
+  /**
+   * Link every ticked suggestion, one after another — the same action as the
+   * per-row Link, so every guard and audit row is the same. One failure does
+   * not stop the rest; it is named in the toast and stays unlinked.
+   */
+  const linkSelected = async () => {
+    const todo = rows.flatMap((r) => {
+      const transferId = picks[r.paymentId];
+      return !r.transferId && transferId ? [{ ...r, pick: transferId }] : [];
+    });
+    const failed: string[] = [];
+    let linked = 0;
+    let off = 0;
+    try {
+      for (const r of todo) {
+        setLinking(r.paymentId);
+        const res = await wiseLinkTransfer(r.paymentId, r.pick);
+        if (!res.ok) {
+          failed.push(`${r.workerName || r.paymentId}: ${res.error}`);
+          continue;
+        }
+        linked++;
+        if (Math.abs(res.data.delta) >= 0.01) off++;
+      }
+      notify(
+        `Linked ${linked} of ${todo.length} transfer(s).` +
+          (off ? ` ${off} differ from the payroll amount — the payroll amount is unchanged.` : '') +
+          (failed.length ? ` Not linked — ${failed.join('; ')}` : ''),
+        { type: failed.length ? 'error' : off ? 'warn' : 'success' },
       );
       await Promise.all([openPeriod(periodId), load()]);
     } finally {
@@ -401,6 +444,17 @@ export const BatchesClient = ({
                 >
                   {busy ? 'Working…' : `Match missing transfers (${selected.unmatchedWise})`}
                 </button>
+                {pickCount > 0 && (
+                  <button
+                    type="button"
+                    className="btn sm"
+                    disabled={busy || linking !== ''}
+                    onClick={linkSelected}
+                    title="Record each ticked transfer as the one that paid its row. No money moves and the payroll amounts are not changed."
+                  >
+                    {linking !== '' ? 'Linking…' : `Link selected (${pickCount})`}
+                  </button>
+                )}
                 <button
                   type="button"
                   className="btn ghost sm"
@@ -431,7 +485,22 @@ export const BatchesClient = ({
                     <tr>
                       <th scope="col">Contractor</th>
                       <th scope="col">Amount</th>
-                      <th scope="col">Wise transfer</th>
+                      <th scope="col">
+                        {allCount > 0 ? (
+                          <label style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                            <input
+                              type="checkbox"
+                              checked={Object.keys(allPicks).every((id) => picks[id])}
+                              disabled={linking !== ''}
+                              onChange={(e) => setPicks(e.target.checked ? allPicks : {})}
+                              title="Tick every row that has exactly one suggested transfer"
+                            />
+                            Wise transfer
+                          </label>
+                        ) : (
+                          'Wise transfer'
+                        )}
+                      </th>
                     </tr>
                   </thead>
                   <tbody>
@@ -507,6 +576,17 @@ export const BatchesClient = ({
                                     gap: 6,
                                   }}
                                 >
+                                  {!u.transferId && (
+                                    <input
+                                      type="checkbox"
+                                      aria-label={`Select transfer ${c.transfer_id} for ${u.workerName}`}
+                                      checked={picks[u.paymentId] === c.transfer_id}
+                                      disabled={linking !== ''}
+                                      onChange={() =>
+                                        setPicks((p) => togglePick(p, u.paymentId, c.transfer_id))
+                                      }
+                                    />
+                                  )}
                                   <span>
                                     ₱{c.target_value.toLocaleString()}
                                     {c.created ? ` · ${c.created.slice(0, 10)}` : ''} ·{' '}
