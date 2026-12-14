@@ -401,7 +401,16 @@ export async function planMatchRun(input: MatchRunInput, api: WiseApi): Promise<
       workerName: paymentById.get(r.payment_id)?.worker_name ?? '',
       netPhp: Number(paymentById.get(r.payment_id)?.net_php ?? 0),
       outcome: r.outcome,
-      reason: 'reason' in r ? r.reason : 'error' in r ? r.error : 'Not linked to a Wise transfer',
+      // A dry-run proposal is a transfer the matcher HAS found and a real run
+      // will link — "not linked" alone read as "missing from Wise".
+      reason:
+        'reason' in r
+          ? r.reason
+          : 'error' in r
+            ? r.error
+            : proposed.has(r.payment_id)
+              ? 'Found in Wise, not saved yet — press Match missing transfers to link'
+              : 'Not linked to a Wise transfer',
       candidates:
         ('candidate_orphan_transfers' in r ? r.candidate_orphan_transfers : undefined) ??
         proposedCandidate(r.payment_id),

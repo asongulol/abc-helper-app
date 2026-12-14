@@ -162,6 +162,8 @@ describe('planMatchRun — dry-run proposals', () => {
     expect(dry.decisions[0]?.patch?.wise_transfer_id).toBe('401');
     expect(dry.unlinked).toHaveLength(1);
     expect(dry.unlinked[0]?.candidates.map((c) => c.transfer_id)).toEqual(['401']);
+    // The row says the transfer was found, not that it is missing.
+    expect(dry.unlinked[0]?.reason).toMatch(/^Found in Wise, not saved yet/);
 
     // A real run links it, so the row leaves the unlinked list.
     const real = await runPlan([payment('p1')], api);
